@@ -40,9 +40,9 @@ public sealed partial class FrameClock : IDisposable
             if (_disposed) return;
 
             // DwmFlush fails while composition is off (a locked session): sleep a frame, never spin.
-            if (DwmFlush() != 0) Thread.Sleep(8);
+            if (WindowInterop.DwmFlush() != 0) Thread.Sleep(8);
             if (_running.IsSet && Interlocked.Exchange(ref _pending, 1) == 0)
-                PostMessageW(_window, Message, 0, 0);
+                WindowInterop.PostMessageW(_window, Message, 0, 0);
         }
     }
 
@@ -53,11 +53,4 @@ public sealed partial class FrameClock : IDisposable
         _thread.Join(100);
         _running.Dispose();
     }
-
-    [LibraryImport("dwmapi.dll")]
-    private static partial int DwmFlush();
-
-    [LibraryImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool PostMessageW(IntPtr window, uint message, nuint wParam, nint lParam);
 }

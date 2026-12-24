@@ -54,6 +54,9 @@ public sealed class HistorySync
         return true;
     }
 
+    /// <summary>The version the last scan read, or null for a file no scan has reached yet.</summary>
+    public FileVersion? VersionOf(string path) => _versions.TryGetValue(path, out var version) ? version : null;
+
     /// <summary>The versions a scan starting now compares against; a copy, since it runs on a worker.</summary>
     public Dictionary<string, FileVersion> Versions() => new(_versions, StringComparer.OrdinalIgnoreCase);
 

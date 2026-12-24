@@ -11,14 +11,27 @@ namespace NexusShot.Render;
 /// </summary>
 public sealed class AnnotationRenderer(D2DResources resources) : IDisposable
 {
-    /// <summary>An erased stroke's realized geometry, keyed by everything that changes its shape:
-    /// the endpoints catch a translate, which moves every point but changes no count, and the mask
-    /// list's identity catches an undo, which restores a copy that may match every count.</summary>
-    private sealed record ErasedGeometry(
-        int PointCount, Point First, Point Last, double Thickness, List<EraserMask> Masks, int MaskCount,
-        int MaskPointCount, IComObject<ID2D1PathGeometry> Geometry);
+    /// <summary>
+    /// A freehand stroke's geometry: its centreline, or its footprint once the eraser has been at it.
+    /// <see cref="Realized"/> is that geometry already tessellated for <see cref="Scale"/>, which is
+    /// most of what drawing one costs.
+    /// </summary>
+    private sealed class CachedStroke(long version, bool erased, IComObject<ID2D1PathGeometry> geometry) : IDisposable
+    {
+        public long Version { get; } = version;
+        public bool Erased { get; } = erased;
+        public IComObject<ID2D1PathGeometry> Geometry { get; } = geometry;
+        public float Scale { get; set; }
+        public IComObject<ID2D1GeometryRealization>? Realized { get; set; }
 
-    private readonly Dictionary<Guid, ErasedGeometry> _erasedStrokes = [];
+        public void Dispose()
+        {
+            Realized?.Dispose();
+            Geometry.Dispose();
+        }
+    }
+
+    private readonly Dictionary<Guid, CachedStroke> _strokes = [];
 
     /// <summary>Draws every annotation in paint order. Adorners are the caller's business, so the
     /// exporter can reuse this without drawing selection handles into the file.</summary>
@@ -29,15 +42,13 @@ public sealed class AnnotationRenderer(D2DResources resources) : IDisposable
         IPixelEffectSource? effects,
         Annotation? skip = null)
     {
-        effects?.PruneMasks(document.Annotations, document.AnnotationGeneration);
-
         foreach (var annotation in document.Annotations)
         {
             if (ReferenceEquals(annotation, skip)) continue;
             DrawAnnotation(target, annotation, document, effects);
         }
 
-        PruneErasedStrokes(document);
+        PruneStrokes(document);
     }
 
     /// <summary>The generation the cache was last pruned against; nothing can have been removed
@@ -45,22 +56,22 @@ public sealed class AnnotationRenderer(D2DResources resources) : IDisposable
     private long _prunedGeneration = -1;
 
     /// <summary>Drops cached geometry for strokes no longer in the document.</summary>
-    private void PruneErasedStrokes(EditorDocument document)
+    private void PruneStrokes(EditorDocument document)
     {
         if (_prunedGeneration == document.AnnotationGeneration) return;
         _prunedGeneration = document.AnnotationGeneration;
 
-        if (_erasedStrokes.Count == 0) return;
+        if (_strokes.Count == 0) return;
 
         var live = new HashSet<Guid>(document.Annotations.Count);
         foreach (var annotation in document.Annotations) live.Add(annotation.Id);
 
         List<Guid>? dead = null;
-        foreach (var id in _erasedStrokes.Keys) if (!live.Contains(id)) (dead ??= []).Add(id);
+        foreach (var id in _strokes.Keys) if (!live.Contains(id)) (dead ??= []).Add(id);
         if (dead is null) return;
 
         foreach (var id in dead)
-            if (_erasedStrokes.Remove(id, out var cached)) cached.Geometry.Dispose();
+            if (_strokes.Remove(id, out var cached)) cached.Dispose();
     }
 
     /// <summary>A line's stroke: round-capped, dashed when asked.</summary>
@@ -132,7 +143,7 @@ public sealed class AnnotationRenderer(D2DResources resources) : IDisposable
 
             case EditorTool.Pen:
             case EditorTool.Brush:
-                DrawPaintStroke(target, annotation, color);
+                DrawStroke(target, annotation, resources.Brush(color), PaintStrokeGeometry.Diameter(annotation.StrokeThickness));
                 break;
 
             case EditorTool.Eraser:
@@ -167,51 +178,73 @@ public sealed class AnnotationRenderer(D2DResources resources) : IDisposable
         _ => null,
     };
 
-    private void DrawPaintStroke(IComObject<ID2D1RenderTarget> target, Annotation annotation, Rgba color)
+    /// <summary>Strokes a freehand path with round caps and joins. A single sample is a round dab whose
+    /// diameter is the thickness, matching <see cref="PaintStrokeGeometry"/>.</summary>
+    private void DrawStroke(
+        IComObject<ID2D1RenderTarget> target, Annotation annotation, IComObject<ID2D1Brush> brush, double diameter)
     {
         if (annotation.Points.Count == 0) return;
-
-        if (annotation.Erasures.Count == 0)
+        if (annotation.Erasures.Count == 0 && IsDab(annotation.Points))
         {
-            StrokePath(target, annotation.Points, color, annotation.StrokeThickness);
+            var radius = (float)(diameter / 2);
+            target.FillEllipse(new D2D1_ELLIPSE { point = ToPoint(annotation.Points[0]), radiusX = radius, radiusY = radius }, brush);
             return;
         }
 
-        var geometry = CachedErasedGeometry(annotation);
-        if (geometry is null) return;
-        target.FillGeometry(geometry, resources.Brush(color));
+        if (StrokeOf(annotation) is not { } stroke) return;
+        if (Realize(target, stroke, (float)diameter) is { } context) context.DrawGeometryRealization(stroke.Realized!.Object, brush.Object);
+        else if (stroke.Erased) target.FillGeometry(stroke.Geometry, brush);
+        else target.DrawGeometry(stroke.Geometry, brush, (float)diameter, resources.RoundStroke);
     }
 
-    /// <summary>The erased stroke's geometry, rebuilt only when its shape changes. Widen and
-    /// Combine are CPU work: rebuilding per frame made every hover pay for every erasure.</summary>
-    private IComObject<ID2D1PathGeometry>? CachedErasedGeometry(Annotation annotation)
+    /// <summary>The stroke's geometry, rebuilt only when its shape changes. Widen and Combine are CPU
+    /// work: rebuilding per frame made every hover pay for every erasure.</summary>
+    private CachedStroke? StrokeOf(Annotation annotation)
     {
-        var maskPoints = 0;
-        foreach (var mask in annotation.Erasures) maskPoints += mask.Points.Count;
-
-        if (_erasedStrokes.TryGetValue(annotation.Id, out var cached))
+        if (_strokes.TryGetValue(annotation.Id, out var cached))
         {
-            if (cached.PointCount == annotation.Points.Count
-                && cached.First == annotation.Points[0]
-                && cached.Last == annotation.Points[^1]
-                && cached.Thickness == annotation.StrokeThickness
-                && ReferenceEquals(cached.Masks, annotation.Erasures)
-                && cached.MaskCount == annotation.Erasures.Count
-                && cached.MaskPointCount == maskPoints)
-                return cached.Geometry;
-
-            cached.Geometry.Dispose();
-            _erasedStrokes.Remove(annotation.Id);
+            if (cached.Version == annotation.GeometryVersion) return cached;
+            cached.Dispose();
+            _strokes.Remove(annotation.Id);
         }
 
-        var geometry = ErasedStrokeGeometry(annotation);
-        if (geometry is null) return null;
-
-        _erasedStrokes[annotation.Id] = new ErasedGeometry(
-            annotation.Points.Count, annotation.Points[0], annotation.Points[^1],
-            annotation.StrokeThickness, annotation.Erasures, annotation.Erasures.Count, maskPoints, geometry);
-        return geometry;
+        var erased = annotation.Erasures.Count > 0;
+        var geometry = erased ? ErasedStrokeGeometry(annotation) : resources.CreatePath(annotation.Points, closed: false);
+        return geometry is null ? null : _strokes[annotation.Id] = new CachedStroke(annotation.GeometryVersion, erased, geometry);
     }
+
+    /// <summary>
+    /// The context to draw the stroke's realization with, or null to draw its geometry directly. A stroke
+    /// is realized on its second frame unchanged at one zoom: one still growing or moving, and an export's
+    /// only frame, would pay for a tessellation nothing reuses.
+    /// </summary>
+    private ID2D1DeviceContext1? Realize(IComObject<ID2D1RenderTarget> target, CachedStroke stroke, float diameter)
+    {
+        target.Object.GetTransform(out var transform);
+        var scale = transform._11;
+        if (stroke.Scale != scale)
+        {
+            stroke.Scale = scale;
+            stroke.Realized?.Dispose();
+            stroke.Realized = null;
+            return null;
+        }
+
+        if (target.Object is not ID2D1DeviceContext1 context) return null;
+        if (stroke.Realized is null)
+        {
+            var tolerance = FlatteningTolerance / scale;
+            ID2D1GeometryRealization realized;
+            if (stroke.Erased) context.CreateFilledGeometryRealization(stroke.Geometry.Object, tolerance, out realized).ThrowOnError();
+            else context.CreateStrokedGeometryRealization(stroke.Geometry.Object, tolerance, diameter,
+                resources.RoundStroke.Object, out realized).ThrowOnError();
+            stroke.Realized = new ComObject<ID2D1GeometryRealization>(realized);
+        }
+        return context;
+    }
+
+    /// <summary>Direct2D's own default, in device pixels.</summary>
+    private const float FlatteningTolerance = 0.25f;
 
     /// <summary>The stroke's footprint with its erasures subtracted, as one geometry: Widen turns
     /// each centreline into its real round-capped region, and EXCLUDE punches the eraser out. The
@@ -255,7 +288,7 @@ public sealed class AnnotationRenderer(D2DResources resources) : IDisposable
 
     /// <summary>A circle as a path geometry, so it can join the Combine chain like a widened
     /// stroke.</summary>
-    internal static IComObject<ID2D1PathGeometry> CirclePath(D2DResources resources, Point center, double radius)
+    private static IComObject<ID2D1PathGeometry> CirclePath(D2DResources resources, Point center, double radius)
     {
         var geometry = resources.CreatePathGeometry();
         using (var sink = geometry.Open())
@@ -303,45 +336,15 @@ public sealed class AnnotationRenderer(D2DResources resources) : IDisposable
         return widened;
     }
 
-    /// <summary>Strokes a polyline with round caps and joins. A single sample is a round dab whose
-    /// diameter is the thickness, matching <see cref="PaintStrokeGeometry"/>.</summary>
-    private void StrokePath(
-        IComObject<ID2D1RenderTarget> target, IReadOnlyList<Point> points, Rgba color, double thickness)
-    {
-        if (points.Count == 0) return;
-        var brush = resources.Brush(color);
-        var width = (float)PaintStrokeGeometry.Diameter(thickness);
-
-        if (points.Count == 1 || IsDab(points))
-        {
-            var radius = (float)PaintStrokeGeometry.Radius(thickness);
-            target.FillEllipse(new D2D1_ELLIPSE
-            {
-                point = ToPoint(points[0]),
-                radiusX = radius,
-                radiusY = radius,
-            }, brush);
-            return;
-        }
-
-        using var geometry = resources.CreatePath(points, closed: false);
-        target.DrawGeometry(geometry, brush, width, resources.RoundStroke);
-    }
-
     private void DrawBrushEffect(
         IComObject<ID2D1RenderTarget> target, Annotation annotation, IPixelEffectSource? effects)
     {
-        if (annotation.Points.Count == 0) return;
-
         // No effect source yet: a frosted placeholder until the pixels arrive.
         using var context = target.AsDeviceContext();
-        if (effects is null || context is null)
-        {
-            StrokePath(target, annotation.Points, Rgba.White.WithAlpha(70), annotation.BrushRadius * 2);
-            return;
-        }
-
-        effects.DrawBrushEffect(context, annotation);
+        IComObject<ID2D1Brush> brush = effects is null || context is null
+            ? resources.Brush(Rgba.White.WithAlpha(70))
+            : effects.Brush(context, annotation);
+        DrawStroke(target, annotation, brush, annotation.BrushRadius * 2);
     }
 
     private void DrawCounter(IComObject<ID2D1RenderTarget> target, Annotation annotation, Rgba color)
@@ -647,8 +650,8 @@ public sealed class AnnotationRenderer(D2DResources resources) : IDisposable
     /// before the D2DResources that made them is disposed.</summary>
     public void Dispose()
     {
-        foreach (var cached in _erasedStrokes.Values) cached.Geometry.Dispose();
-        _erasedStrokes.Clear();
+        foreach (var cached in _strokes.Values) cached.Dispose();
+        _strokes.Clear();
     }
 }
 
@@ -660,8 +663,7 @@ public sealed class AnnotationRenderer(D2DResources resources) : IDisposable
 /// </summary>
 public interface IPixelEffectSource
 {
-    void DrawBrushEffect(IComObject<ID2D1DeviceContext> context, Annotation annotation);
-
-    /// <summary>Releases anything cached for annotations no longer in <paramref name="annotations"/>.</summary>
-    void PruneMasks(IReadOnlyList<Annotation> annotations, long generation);
+    /// <summary>The image with the annotation's effect applied, as a brush to paint its stroke with.
+    /// Owned by the source.</summary>
+    IComObject<ID2D1BitmapBrush> Brush(IComObject<ID2D1DeviceContext> context, Annotation annotation);
 }

@@ -128,6 +128,18 @@ public class StrokeAndEraserTests
     }
 
     [Fact]
+    public void GeometryVersionChangesWhenAStrokeIsErased()
+    {
+        var document = NewDocument();
+        var stroke = Stroke(document, EditorTool.Pen, [new Point(100, 100), new Point(300, 100)]);
+        var before = stroke.GeometryVersion;
+
+        Stroke(document, EditorTool.Eraser, [new Point(200, 100)], thickness: 20);
+
+        Assert.NotEqual(before, stroke.GeometryVersion);
+    }
+
+    [Fact]
     public void GeometryVersionChangesWhenAnAnnotationMoves()
     {
         var stroke = new Annotation { Tool = EditorTool.Pen };

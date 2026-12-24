@@ -1,6 +1,7 @@
 using NexusShot.Core;
 using NexusShot.Platform;
 using NexusShot.Render;
+using static NexusShot.Platform.WindowConstants;
 using static NexusShot.Views.MouseMessage;
 
 namespace NexusShot.Views;
@@ -12,25 +13,7 @@ namespace NexusShot.Views;
 /// </summary>
 public sealed partial class MainWindow : CaptionWindow
 {
-    private const uint WmMouseMove = 0x0200;
-    private const uint WmLButtonDown = 0x0201;
-    private const uint WmLButtonUp = 0x0202;
-    private const uint WmCaptureChanged = 0x0215;
-    private const uint WmKeyDown = 0x0100;
-    private const uint WmSysKeyDown = 0x0104;
-    private const uint WmSysChar = 0x0106;
-    private const uint WmChar = 0x0102;
-    private const uint WmMouseWheel = 0x020A;
-
-    /// <summary>One wheel notch. Touchpads report fractions of it, scrolled as they arrive -
-    /// quantizing them to notches makes a smooth drag land as jumps.</summary>
-    private const double WheelDelta = 120;
-    private const uint WmTimer = 0x0113;
-    private const uint WmPowerBroadcast = 0x0218;
     private const ulong PbtApmResumeAutomatic = 0x12;
-    private const uint WmClose = 0x0010;
-    private const uint WmSetCursor = 0x0020;
-    private const long HtClient = 1;
 
     private readonly Storage _storage;
     private readonly AppSettings _settings;
@@ -405,12 +388,12 @@ public sealed partial class MainWindow : CaptionWindow
                     ApplyTheme();
                 break;
 
-            case WmSetCursor when (lParam.Value.ToInt64() & 0xFFFF) == HtClient && PointerNow() is { } pointer
+            case WM_SETCURSOR when (lParam.Value.ToInt64() & 0xFFFF) == HTCLIENT && PointerNow() is { } pointer
                 && _ui is { } chrome:
                 Functions.SetCursor(new HCURSOR { Value = SystemCursor(chrome.CursorAt(pointer)) });
                 return new LRESULT { Value = 1 };
 
-            case WmLButtonDown:
+            case WM_LBUTTONDOWN:
                 _pointer = ClientPoint(lParam);
                 _pressedWithControl = ((ulong)wParam.Value & 0x0008) != 0; // MK_CONTROL
                 _hoverPaused = false;
@@ -419,7 +402,7 @@ public sealed partial class MainWindow : CaptionWindow
                 Invalidate();
                 return new LRESULT { Value = 0 };
 
-            case WmMouseMove:
+            case WM_MOUSEMOVE:
             {
                 // Windows repeats the last position when the content under a still pointer changes.
                 var moved = ClientPoint(lParam);
@@ -429,7 +412,7 @@ public sealed partial class MainWindow : CaptionWindow
                 return new LRESULT { Value = 0 };
             }
 
-            case WmLButtonUp:
+            case WM_LBUTTONUP:
                 _pointer = ClientPoint(lParam);
                 _ui?.NoteRelease(_pointer);
                 if (WindowInterop.GetCapture() == Handle) WindowInterop.ReleaseCapture();
@@ -437,23 +420,23 @@ public sealed partial class MainWindow : CaptionWindow
                 return new LRESULT { Value = 0 };
 
             // Capture taken away mid-press: the release will never arrive, so nothing stays pressed.
-            case WmCaptureChanged when _ui is { PointerDown: true } pressed:
+            case WM_CAPTURECHANGED when _ui is { PointerDown: true } pressed:
                 pressed.CancelPress();
                 Invalidate();
                 return new LRESULT { Value = 0 };
 
-            case WmMouseWheel:
-                Wheel((short)((wParam.Value.ToUInt64() >> 16) & 0xFFFF) / WheelDelta * S(60));
+            case WM_MOUSEWHEEL:
+                Wheel((short)((wParam.Value.ToUInt64() >> 16) & 0xFFFF) / WHEEL_DELTA * S(60));
                 return new LRESULT { Value = 0 };
 
             case FrameClock.Message:
                 OnFrameTick();
                 return new LRESULT { Value = 0 };
 
-            case WmTimer when OnUpdateTimer((nuint)wParam.Value):
+            case WM_TIMER when OnUpdateTimer((nuint)wParam.Value):
                 return new LRESULT { Value = 0 };
 
-            case WmPowerBroadcast when (ulong)wParam.Value == PbtApmResumeAutomatic:
+            case WM_POWERBROADCAST when (ulong)wParam.Value == PbtApmResumeAutomatic:
                 CheckAfterWake();
                 break;
 
@@ -461,23 +444,23 @@ public sealed partial class MainWindow : CaptionWindow
                 _touchpad?.HitTest((nuint)wParam.Value);
                 return new LRESULT { Value = 0 };
 
-            case WmKeyDown:
+            case WM_KEYDOWN:
                 if (OnKeyDown((VIRTUAL_KEY)(ulong)wParam.Value)) return new LRESULT { Value = 0 };
                 break;
 
             // Alt+key and F10; their queued WM_SYSCHAR goes too, or DefWindowProc beeps for a mnemonic.
-            case WmSysKeyDown when _recordingHotkey is not null:
-                Functions.PeekMessageW(out _, Handle, WmSysChar, WmSysChar, PEEK_MESSAGE_REMOVE_TYPE.PM_REMOVE);
+            case WM_SYSKEYDOWN when _recordingHotkey is not null:
+                Functions.PeekMessageW(out _, Handle, WM_SYSCHAR, WM_SYSCHAR, PEEK_MESSAGE_REMOVE_TYPE.PM_REMOVE);
                 RecordHotkey((VIRTUAL_KEY)(ulong)wParam.Value);
                 return new LRESULT { Value = 0 };
 
-            case WmChar:
+            case WM_CHAR:
                 if (_ui is not { HasKeyboardFocus: true } ui) break;
                 ui.Char((char)(ulong)wParam.Value);
                 Invalidate();
                 return new LRESULT { Value = 0 };
 
-            case WmClose:
+            case WM_CLOSE:
                 Conceal();
                 return new LRESULT { Value = 0 };
 
@@ -485,7 +468,8 @@ public sealed partial class MainWindow : CaptionWindow
                 OpenRequested?.Invoke(FileDrop.Paths((nint)wParam.Value));
                 return new LRESULT { Value = 0 };
 
-            case 0x0018 when wParam.Value == 0: // WM_SHOWWINDOW: every path to hidden releases pixels.
+            // Every path to hidden releases pixels.
+            case WM_SHOWWINDOW when wParam.Value == 0:
                 ReleaseVisuals();
                 if (_recordingHotkey is not null)
                 {

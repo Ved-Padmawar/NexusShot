@@ -1,6 +1,7 @@
 using NexusShot.Core;
 using NexusShot.Platform;
 using NexusShot.Render;
+using static NexusShot.Platform.WindowConstants;
 using static NexusShot.Views.MouseMessage;
 
 namespace NexusShot.Views;
@@ -18,27 +19,8 @@ public sealed record PickedRegion(DecodedImage Pixels, RectInt Region, bool Text
 /// in the capture. The snapshot is taken before the window appears, so what the user selects is
 /// exactly what they get. What the input means is <see cref="RegionPicker"/>'s to decide.
 /// </summary>
-public sealed partial class RegionOverlay : D2DRenderWindow
+public sealed partial class RegionOverlay : PopupWindow
 {
-    protected override void CreateRenderTarget()
-    {
-        RenderTarget?.Dispose();
-        RenderTarget = null;
-        RenderTarget = GraphicsBackend.CreateWindowTarget(Handle, ClientRect.Size.ToD2D_SIZE_U(), FactoryType, FactoryOptions,
-            software: true);
-    }
-    protected override DirectN.Extensions.Utilities.Icon? LoadCreationIcon() => null;
-    private const uint WS_POPUP = 0x80000000;
-    private const uint WS_EX_TOPMOST = 0x00000008;
-    private const uint WS_EX_TOOLWINDOW = 0x00000080;
-
-    private const uint WmMouseMove = 0x0200;
-    private const uint WmLButtonDown = 0x0201;
-    private const uint WmLButtonUp = 0x0202;
-    private const uint WmRButtonDown = 0x0204;
-    private const uint WmKeyDown = 0x0100;
-    private const uint WmSetCursor = 0x0020;
-
     private static readonly Rgba Dim = Rgba.Black.WithAlpha(110);
 
     /// <summary>A hovered window in a mode that also drags: lit a little, a hint rather than a choice.</summary>
@@ -64,10 +46,7 @@ public sealed partial class RegionOverlay : D2DRenderWindow
     /// <summary>The monitor the picker opened on, in overlay pixels, and its scale: the bar stays
     /// there, sized for that screen, wherever the pointer goes.</summary>
     private readonly Rect _home;
-    private readonly double _scale;
 
-    private D2DResources? _resources;
-    private Ui? _ui;
     private ImageSurface? _snapshot;
 
     /// <summary>Where the bar was last drawn, so a press on it is not taken as the start of a drag.</summary>
@@ -83,9 +62,7 @@ public sealed partial class RegionOverlay : D2DRenderWindow
     private readonly Theme _theme;
 
     private RegionOverlay(RectInt desktop, DecodedImage snapshotPixels, Theme theme, RegionPicker picker, bool showLoupe)
-        : base("NexusShot region",
-            (WINDOW_STYLE)WS_POPUP,
-            (WINDOW_EX_STYLE)(WS_EX_TOPMOST | WS_EX_TOOLWINDOW))
+        : base("NexusShot region")
     {
         _desktop = desktop;
         _snapshotPixels = snapshotPixels;
@@ -94,7 +71,7 @@ public sealed partial class RegionOverlay : D2DRenderWindow
         _showLoupe = showLoupe;
         var home = Monitors.WorkAreaUnderCursor();
         _home = new Rect(home.X - desktop.X, home.Y - desktop.Y, home.Width, home.Height);
-        _scale = Monitors.DpiScaleUnderCursor(Handle);
+        Scale = Monitors.DpiScaleUnderCursor(Handle);
     }
 
     private static bool _isPicking;
@@ -152,29 +129,23 @@ public sealed partial class RegionOverlay : D2DRenderWindow
         }
     }
 
-    private double S(double value) => value * _scale;
-
-    protected override void Render(IComObject<ID2D1HwndRenderTarget> renderTarget)
+    protected override void Draw(Ui ui, IComObject<ID2D1RenderTarget> target)
     {
-        using var target = renderTarget.AsRenderTarget();
-        target.Object.SetDpi(96, 96);
-
-        if (_resources is null)
+        if (_snapshot is null)
         {
-            _resources = new D2DResources(target);
-            _ui = new Ui(_resources) { Theme = _theme, Scale = _scale };
             using var context = target.AsDeviceContext();
-            if (context is not null) _snapshot = ImageSurface.Upload(_snapshotPixels, context);
+            if (context is null) return;
+            _snapshot = ImageSurface.Upload(_snapshotPixels, context);
         }
 
-        if (_snapshot is null || _ui is null) return;
-        var ui = _ui;
+        ui.Theme = _theme;
+        ui.Scale = Scale;
         ui.BeginFrame(target, _picker.Pointer);
 
         var full = new Rect(0, 0, _desktop.Width, _desktop.Height);
 
         // The frozen desktop, then a dim over everything but what would be taken.
-        renderTarget.DrawBitmap(
+        target.DrawBitmap(
             _snapshot.Bitmap, 1f,
             D2D1_BITMAP_INTERPOLATION_MODE.D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
             AnnotationRenderer.ToRect(full));
@@ -183,7 +154,7 @@ public sealed partial class RegionOverlay : D2DRenderWindow
         {
             ui.FillRect(full, Dim);
             ui.PushPathLayer(_picker.Path, full);
-            renderTarget.DrawBitmap(_snapshot.Bitmap, 1f,
+            target.DrawBitmap(_snapshot.Bitmap, 1f,
                 D2D1_BITMAP_INTERPOLATION_MODE.D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, AnnotationRenderer.ToRect(full));
             ui.PopLayer();
             var path = _picker.Path;
@@ -309,37 +280,37 @@ public sealed partial class RegionOverlay : D2DRenderWindow
     {
         switch (msg)
         {
-            case WmSetCursor:
+            case WM_SETCURSOR:
                 DirectN.Extensions.Utilities.Cursor.Set(_bar.Contains(_picker.Pointer)
                     ? DirectN.Extensions.Utilities.Cursor.Hand
                     : DirectN.Extensions.Utilities.Cursor.Cross);
                 return new LRESULT { Value = 1 };
 
-            case WmLButtonDown:
+            case WM_LBUTTONDOWN:
                 var at = ClientPoint(lParam);
-                _ui?.NotePress(at);
+                Ui?.NotePress(at);
                 if (!_bar.Contains(at) || _picker.IsDragging) _picker.Press(at);
                 Invalidate();
                 return new LRESULT { Value = 0 };
 
-            case WmMouseMove:
+            case WM_MOUSEMOVE:
                 _picker.Move(ClientPoint(lParam), Held(VIRTUAL_KEY.VK_SHIFT), Held(VIRTUAL_KEY.VK_SPACE));
                 Invalidate();
                 return new LRESULT { Value = 0 };
 
-            case WmLButtonUp:
+            case WM_LBUTTONUP:
                 var released = ClientPoint(lParam);
-                _ui?.NoteRelease(released);
+                Ui?.NoteRelease(released);
                 if (_picker.IsDragging) Finish(_picker.Release(released, Held(VIRTUAL_KEY.VK_SHIFT), Held(VIRTUAL_KEY.VK_SPACE)));
                 else Invalidate();
                 return new LRESULT { Value = 0 };
 
-            case WmKeyDown when (VIRTUAL_KEY)(ulong)wParam.Value == VIRTUAL_KEY.VK_ESCAPE:
-            case WmRButtonDown:
+            case WM_KEYDOWN when (VIRTUAL_KEY)(ulong)wParam.Value == VIRTUAL_KEY.VK_ESCAPE:
+            case WM_RBUTTONDOWN:
                 Finish(null);
                 return new LRESULT { Value = 0 };
 
-            case WmKeyDown:
+            case WM_KEYDOWN:
                 OnKey((VIRTUAL_KEY)(ulong)wParam.Value);
                 return new LRESULT { Value = 0 };
         }
@@ -383,32 +354,10 @@ public sealed partial class RegionOverlay : D2DRenderWindow
 
     private static bool Held(VIRTUAL_KEY key) => (Functions.GetKeyState((int)key) & 0x8000) != 0;
 
-    /// <summary>
-    /// Releases the snapshot as soon as the window is destroyed.
-    ///
-    /// A virtual-desktop snapshot is the largest bitmap the app ever makes - on a multi-monitor
-    /// setup it is tens of megabytes on the GPU. Holding it until Dispose runs means it survives
-    /// every frame of the editor that opens next, so it goes here instead.
-    /// </summary>
-    protected override void OnDestroyed(object? sender, EventArgs e)
-    {
-        ReleaseResources();
-        base.OnDestroyed(sender, e);
-    }
-
-    private void ReleaseResources()
+    protected override void ReleaseResources()
     {
         _snapshot?.Dispose();
-        _ui = null;
-        _resources?.Dispose();
         _snapshot = null;
-        _resources = null;
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        // Idempotent: OnDestroyed already ran if the window closed normally.
-        ReleaseResources();
-        base.Dispose(disposing);
+        base.ReleaseResources();
     }
 }

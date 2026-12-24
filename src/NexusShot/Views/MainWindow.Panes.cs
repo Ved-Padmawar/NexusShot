@@ -31,7 +31,7 @@ public sealed partial class MainWindow
     private readonly Dropdown _periodBox = new();
 
     private List<LibraryGroups.Group> Groups() => LibraryGroups.Build(_history, _filter, DateTime.Now,
-        _settings.FindTextInCaptures ? Texts.TextOf : null);
+        _settings.FindTextInCaptures ? path => Texts.Matches(path, _filter.Query) : null);
 
     private void Filter(LibraryFilter filter)
     {

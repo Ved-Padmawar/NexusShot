@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using NexusShot.Core;
 using NexusShot.Render;
+using static NexusShot.Platform.SystemInterop;
 
 namespace NexusShot.Platform;
 
@@ -17,9 +18,6 @@ namespace NexusShot.Platform;
 /// </summary>
 internal static partial class ClipboardImage
 {
-    private const uint CF_DIB = 8;
-    private const uint CF_DIBV5 = 17;
-
     private const int BITMAPINFOHEADER_SIZE = 40;
     private const int BITMAPV5HEADER_SIZE = 124;
 
@@ -150,7 +148,4 @@ internal static partial class ClipboardImage
             if (words[i] < 0xFF000000) return false;
         return true;
     }
-
-    [LibraryImport("user32.dll", EntryPoint = "RegisterClipboardFormatW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
-    private static partial uint RegisterClipboardFormatW(string format);
 }

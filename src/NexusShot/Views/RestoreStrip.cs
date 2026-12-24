@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using NexusShot.Core;
 using NexusShot.Platform;
 using NexusShot.Render;
+using static NexusShot.Platform.WindowConstants;
 using static NexusShot.Views.MouseMessage;
 
 namespace NexusShot.Views;
@@ -10,39 +11,16 @@ namespace NexusShot.Views;
 /// Recently closed captures across the top of the screen; clicking one restores its card. Unlike a
 /// card it takes focus, because Esc and clicking elsewhere are how it goes away.
 /// </summary>
-public sealed partial class RestoreStrip : D2DRenderWindow
+public sealed partial class RestoreStrip : PopupWindow
 {
-    protected override void CreateRenderTarget()
-    {
-        RenderTarget?.Dispose();
-        RenderTarget = null;
-        RenderTarget = GraphicsBackend.CreateWindowTarget(Handle, ClientRect.Size.ToD2D_SIZE_U(), FactoryType, FactoryOptions, software: true, translucent: true);
-    }
+    protected override bool Translucent => true;
 
-    protected override DirectN.Extensions.Utilities.Icon? LoadCreationIcon() => null;
-
-    private const uint WS_POPUP = 0x80000000;
-    private const uint WS_EX_TOPMOST = 0x00000008;
-    private const uint WS_EX_TOOLWINDOW = 0x00000080;
-
-    private const uint WmActivate = 0x0006;
-    private const uint WmKeyDown = 0x0100;
-    private const uint WmMouseMove = 0x0200;
-    private const uint WmLButtonDown = 0x0201;
-    private const uint WmLButtonUp = 0x0202;
-    private const uint WmCaptureChanged = 0x0215;
-    private const uint WmMouseLeave = 0x02A3;
     private const int VkEscape = 0x1B;
 
     private const double EdgeMargin = 12;
 
     private readonly QuickAccess _stack;
     private readonly UiThreadDispatch _dispatch;
-
-    private D2DResources? _resources;
-    private Ui? _ui;
-    private double _scale = 1;
-    private double S(double units) => units * _scale;
 
     private StripArrangement _layout = new([], Rect.Empty, Rect.Empty);
     private bool _acrylic;
@@ -59,9 +37,7 @@ public sealed partial class RestoreStrip : D2DRenderWindow
     public event Action? Dismissed;
 
     public RestoreStrip(QuickAccess stack)
-        : base("NexusShot recently closed",
-            (WINDOW_STYLE)WS_POPUP,
-            (WINDOW_EX_STYLE)(WS_EX_TOPMOST | WS_EX_TOOLWINDOW))
+        : base("NexusShot recently closed")
     {
         _stack = stack;
         // Not in OnCreated: the message loop raises that after the thumbnail worker may post.
@@ -90,9 +66,9 @@ public sealed partial class RestoreStrip : D2DRenderWindow
     public void Relayout()
     {
         var work = Monitors.WorkAreaUnderCursor();
-        _scale = Monitors.DpiScaleUnderCursor(Handle);
+        Scale = Monitors.DpiScaleUnderCursor(Handle);
 
-        var width = work.Width / _scale - EdgeMargin * 2;
+        var width = work.Width / Scale - EdgeMargin * 2;
         _layout = RestoreStripLayout.Arrange(_stack.RecentlyClosed.Count, width);
 
         var w = (int)Math.Round(S(width));
@@ -137,20 +113,14 @@ public sealed partial class RestoreStrip : D2DRenderWindow
             TaskContinuationOptions.OnlyOnFaulted);
     }
 
-    protected override void Render(IComObject<ID2D1HwndRenderTarget> renderTarget)
+    protected override void Draw(Ui ui, IComObject<ID2D1RenderTarget> target)
     {
-        using var target = renderTarget.AsRenderTarget();
-        target.Object.SetDpi(96, 96);
-
-        _resources ??= new D2DResources(target);
-        _ui ??= new Ui(_resources);
-        _ui.Theme = SystemTheme.Resolve(AppTheme.Dark, _stack.Settings.Accent);
-        _ui.Scale = _scale;
-        var ui = _ui;
+        ui.Theme = SystemTheme.Resolve(AppTheme.Dark, _stack.Settings.Accent);
+        ui.Scale = Scale;
         var theme = ui.Theme;
 
         var client = ClientRect;
-        renderTarget.Clear(new D3DCOLORVALUE(0, 0, 0, 0));
+        target.Clear(new D3DCOLORVALUE(0, 0, 0, 0));
         ui.BeginFrame(target, PointerInClient());
         ui.FillRect(new Rect(0, 0, client.Width, client.Height), _acrylic ? AcrylicTint : theme.SurfaceWindow);
 
@@ -167,8 +137,6 @@ public sealed partial class RestoreStrip : D2DRenderWindow
         ui.EndFrame();
         if (ui.ClickedThisFrame) Invalidate();
     }
-
-    private Rect Scaled(Rect design) => new(S(design.X), S(design.Y), S(design.Width), S(design.Height));
 
     private static readonly int TileId = Ui.Id("restore.tile");
     private static readonly Rgba AcrylicTint = new(0x14, 0x14, 0x17, 0x80);
@@ -240,13 +208,6 @@ public sealed partial class RestoreStrip : D2DRenderWindow
         }
     }
 
-    private Point PointerInClient()
-    {
-        WindowInterop.GetCursorPos(out var screen);
-        WindowInterop.ScreenToClient(Handle, ref screen);
-        return new Point(screen.X, screen.Y);
-    }
-
     protected override LRESULT? WindowProc(HWND hwnd, uint msg, WPARAM wParam, LPARAM lParam)
     {
         switch (msg)
@@ -256,38 +217,38 @@ public sealed partial class RestoreStrip : D2DRenderWindow
                 return new LRESULT { Value = 0 };
 
             // Deactivated by a click elsewhere: dismiss.
-            case WmActivate when (wParam.Value & 0xFFFF) == 0:
+            case WM_ACTIVATE when (wParam.Value & 0xFFFF) == 0:
                 _dispatch.Post(() => Close());
                 break;
 
-            case WmKeyDown when wParam.Value == VkEscape:
+            case WM_KEYDOWN when wParam.Value == VkEscape:
                 Close();
                 return new LRESULT { Value = 0 };
 
-            case WmMouseMove:
+            case WM_MOUSEMOVE:
                 if (!_tracking) _tracking = WindowInterop.TrackMouseLeave(Handle);
                 Invalidate();
                 return new LRESULT { Value = 0 };
 
-            case WmMouseLeave:
+            case WM_MOUSELEAVE:
                 _tracking = false;
                 Invalidate();
                 return new LRESULT { Value = 0 };
 
-            case WmLButtonDown:
-                _ui?.NotePress(ClientPoint(lParam));
+            case WM_LBUTTONDOWN:
+                Ui?.NotePress(ClientPoint(lParam));
                 WindowInterop.SetCapture(Handle);
                 Invalidate();
                 return new LRESULT { Value = 0 };
 
-            case WmLButtonUp:
-                _ui?.NoteRelease(ClientPoint(lParam));
+            case WM_LBUTTONUP:
+                Ui?.NoteRelease(ClientPoint(lParam));
                 if (WindowInterop.GetCapture() == Handle) WindowInterop.ReleaseCapture();
                 Invalidate();
                 return new LRESULT { Value = 0 };
 
             // Capture taken away mid-press: the release will never arrive, so nothing stays pressed.
-            case WmCaptureChanged when _ui is { PointerDown: true } pressed:
+            case WM_CAPTURECHANGED when Ui is { PointerDown: true } pressed:
                 pressed.CancelPress();
                 Invalidate();
                 return new LRESULT { Value = 0 };
@@ -295,25 +256,21 @@ public sealed partial class RestoreStrip : D2DRenderWindow
         return base.WindowProc(hwnd, msg, wParam, lParam);
     }
 
-
-    protected override void OnDestroyed(object? sender, EventArgs e)
+    protected override void ReleaseResources()
     {
-        _dispatch.Clear();
         foreach (var surface in _thumbnails.Values) surface.Dispose();
         foreach (var pixels in _decoded.Values) pixels.Dispose();
         _thumbnails.Clear();
         _decoded.Clear();
-        _resources?.Dispose();
-        _resources = null;
+        base.ReleaseResources();
+    }
 
-        RenderTarget?.Dispose();
-        RenderTarget = null;
+    protected override void OnDestroyed(object? sender, EventArgs e)
+    {
+        _dispatch.Clear();
         base.OnDestroyed(sender, e);
         Dismissed?.Invoke();
     }
-
-    private static readonly IntPtr HWND_TOPMOST = new(-1);
-    private const uint SWP_SHOWWINDOW = 0x0040;
 
     private const int DWMSBT_TRANSIENTWINDOW = 3;
 }

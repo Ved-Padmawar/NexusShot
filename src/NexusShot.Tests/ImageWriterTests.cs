@@ -84,7 +84,7 @@ public class ImageWriterTests : IDisposable
         frame.SetSize((uint)image.Width, (uint)image.Height);
         var format = Constants.GUID_WICPixelFormat24bppBGR;
         frame.SetPixelFormat(format);
-        using (var writer = frame.GetMetadataQueryWriter())
+        using (var writer = frame.GetMetadataQueryWriter()!)
         {
             var value = new PROPVARIANT();
             value.Anonymous.Anonymous.vt = VARENUM.VT_UI2;

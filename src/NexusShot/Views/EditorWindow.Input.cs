@@ -1,6 +1,7 @@
 using NexusShot.Core;
 using NexusShot.Platform;
 using NexusShot.Render;
+using static NexusShot.Platform.WindowConstants;
 
 namespace NexusShot.Views;
 
@@ -16,40 +17,20 @@ public sealed partial class EditorWindow
     // samples: WM_PAINT is already coalesced to the display rate, so a burst of pointer messages
     // collapses into one frame on its own.
 
-    private const uint WmMouseMove = 0x0200;
-    private const uint WmLButtonDown = 0x0201;
-    private const uint WmLButtonUp = 0x0202;
-    private const uint WmMouseWheel = 0x020A;
-    private const uint WmMouseHWheel = 0x020E;
-    private const uint WmKeyDown = 0x0100;
-    private const uint WmChar = 0x0102;
-    private const uint WmSetCursor = 0x0020;
-    private const uint WmCaptureChanged = 0x0215;
-    private const uint WmKeyUp = 0x0101;
-    private const uint WmMButtonDown = 0x0207;
-    private const uint WmMButtonUp = 0x0208;
-
-    /// <summary>One wheel notch; touchpads send fractions of it, applied as they arrive.</summary>
-    private const double WheelDelta = 120;
-
     /// <summary>Runs <paramref name="work"/> once the frame has finished - the chrome reports presses
     /// during Render, and resizing a render target mid-frame fails with D2DERR_WRONG_STATE.</summary>
     private void Post(Action work) => _dispatch.Post(work);
 
     private UiThreadDispatch _dispatch = null!;
 
-    /// <summary>The WM_SETCURSOR hit-test that means the pointer is over the client area - the part
-    /// the editor owns. Anything else is frame or caption, and belongs to DefWindowProc.</summary>
-    private const int HTCLIENT = 1;
-
     private static readonly LRESULT Handled = new() { Value = 0 };
 
     protected override LRESULT? WindowProc(HWND hwnd, uint msg, WPARAM wParam, LPARAM lParam)
     {
-        if (msg == 0x0010 && !RequestClose()) return Handled; // WM_CLOSE
+        if (msg == WM_CLOSE && !RequestClose()) return Handled;
         // Repaints and caption messages remain responsive; editing waits for the save result.
         if ((_fileBusy || _confirmingClose)
-            && msg is WmLButtonDown or WmLButtonUp or WmMButtonDown or WmMouseMove or WmKeyDown or WmChar or WmMouseWheel)
+            && msg is WM_LBUTTONDOWN or WM_LBUTTONUP or WM_MBUTTONDOWN or WM_MOUSEMOVE or WM_KEYDOWN or WM_CHAR or WM_MOUSEWHEEL)
             return Handled;
         switch (msg)
         {
@@ -57,50 +38,50 @@ public sealed partial class EditorWindow
                 _dispatch.Drain();
                 return Handled;
 
-            case WmLButtonDown when KeyDown(VIRTUAL_KEY.VK_SPACE) && !_text.IsOpen:
-            case WmMButtonDown:
+            case WM_LBUTTONDOWN when KeyDown(VIRTUAL_KEY.VK_SPACE) && !_text.IsOpen:
+            case WM_MBUTTONDOWN:
                 BeginPan(ClientPoint(lParam));
                 return Handled;
 
-            case WmLButtonUp or WmMButtonUp when _panFrom is not null:
+            case WM_LBUTTONUP or WM_MBUTTONUP when _panFrom is not null:
                 EndPan();
                 return Handled;
 
-            case WmCaptureChanged when _panFrom is not null:
+            case WM_CAPTURECHANGED when _panFrom is not null:
                 _panFrom = null;
                 return Handled;
 
-            case WmLButtonDown:
+            case WM_LBUTTONDOWN:
                 OnPointerPressed(ClientPoint(lParam));
                 return Handled;
 
-            case WmMouseMove when _panFrom is { } from:
+            case WM_MOUSEMOVE when _panFrom is { } from:
                 var (x, y) = ClientPoint(lParam);
                 _viewport.PanBy(x - from.X, y - from.Y);
                 _panFrom = new Point(x, y);
                 Invalidate();
                 return Handled;
 
-            case WmMouseMove:
+            case WM_MOUSEMOVE:
                 OnPointerMoved(ClientPoint(lParam), ((ulong)wParam.Value & 0x0001) != 0);
                 return Handled;
 
-            case WmLButtonUp:
+            case WM_LBUTTONUP:
                 OnPointerReleased(ClientPoint(lParam));
                 return Handled;
 
             // A release clears its press state first, so a live press here lost the pointer for good.
-            case WmCaptureChanged when _dragging || _chromeCaptured || _caretDragging:
+            case WM_CAPTURECHANGED when _dragging || _chromeCaptured || _caretDragging:
                 CancelPress();
                 return Handled;
 
-            case WmMouseWheel:
-            case WmMouseHWheel:
-                OnWheel((short)(((ulong)wParam.Value >> 16) & 0xFFFF), horizontal: msg == WmMouseHWheel,
+            case WM_MOUSEWHEEL:
+            case WM_MOUSEHWHEEL:
+                OnWheel((short)(((ulong)wParam.Value >> 16) & 0xFFFF), horizontal: msg == WM_MOUSEHWHEEL,
                     control: ((ulong)wParam.Value & 0x0008) != 0, shift: ((ulong)wParam.Value & 0x0004) != 0);
                 return Handled;
 
-            case WmSetCursor:
+            case WM_SETCURSOR:
                 // Only the client area is ours; DefWindowProc owns the frame's resize arrows.
                 if ((lParam.Value.ToInt64() & 0xFFFF) != HTCLIENT) break;
 
@@ -108,15 +89,15 @@ public sealed partial class EditorWindow
                 if (SetToolCursor(PointerNow() ?? _clientPointer)) return new LRESULT { Value = 1 };
                 break;
 
-            case WmKeyDown:
+            case WM_KEYDOWN:
                 if (OnKeyDown((VIRTUAL_KEY)(ulong)wParam.Value)) return Handled;
                 break;
 
-            case WmKeyUp when (VIRTUAL_KEY)(ulong)wParam.Value == VIRTUAL_KEY.VK_SPACE:
+            case WM_KEYUP when (VIRTUAL_KEY)(ulong)wParam.Value == VIRTUAL_KEY.VK_SPACE:
                 RefreshCursor();
                 break;
 
-            case WmChar:
+            case WM_CHAR:
                 // The typed character, already mapped through the keyboard layout.
                 if (OnChar((char)(ulong)wParam.Value)) return Handled;
                 break;
@@ -157,11 +138,11 @@ public sealed partial class EditorWindow
 
         if (control)
         {
-            ZoomBy(Math.Pow(Viewport.Step, delta / WheelDelta), PointerNow() ?? _clientPointer);
+            ZoomBy(Math.Pow(Viewport.Step, delta / WHEEL_DELTA), PointerNow() ?? _clientPointer);
             return;
         }
 
-        var distance = delta / WheelDelta * 60 * DpiScale;
+        var distance = delta / WHEEL_DELTA * 60 * DpiScale;
         if (horizontal) _viewport.PanBy(-distance, 0);
         else if (shift) _viewport.PanBy(distance, 0);
         else _viewport.PanBy(0, distance);
@@ -565,72 +546,84 @@ public sealed partial class EditorWindow
             return true;
         }
 
+        // Letters while the picker is open belong to it, not to the tool shortcuts.
         if (_chrome is { PickerOpen: true } chrome && !control)
         {
-            if (key == VIRTUAL_KEY.VK_ESCAPE)
-            {
-                chrome.PickerClosed(_settings);
-                if (chrome.SettingsChanged) { chrome.SettingsChanged = false; _settingsChanged(); }
-                Invalidate();
-                return true;
-            }
-            if (key == VIRTUAL_KEY.VK_I)
-            {
-                Post(PickFromScreen);
-                return true;
-            }
-            // Letters while the picker is open belong to it, not to the tool shortcuts.
+            OnPickerKey(chrome, key);
             return true;
         }
 
         // An open text box owns the keyboard: its keystrokes are text, not shortcuts.
         if (_text.IsOpen && OnTextKey(key, control, shift)) return true;
 
-        if (control)
-        {
-            switch (key)
-            {
-                case VIRTUAL_KEY.VK_Z:
-                    if (shift) Redo(); else Undo();
-                    return true;
-                case VIRTUAL_KEY.VK_Y:
-                    Redo();
-                    return true;
-                case VIRTUAL_KEY.VK_S:
-                    Post(() => RunFileAction(Save));
-                    return true;
-                case VIRTUAL_KEY.VK_C:
-                    Post(() => RunFileAction(CopyToClipboard));
-                    return true;
-                case VIRTUAL_KEY.VK_OEM_PLUS:
-                case VIRTUAL_KEY.VK_ADD:
-                    ZoomBy(Viewport.Step, null);
-                    return true;
-                case VIRTUAL_KEY.VK_OEM_MINUS:
-                case VIRTUAL_KEY.VK_SUBTRACT:
-                    ZoomBy(1 / Viewport.Step, null);
-                    return true;
-                case VIRTUAL_KEY.VK_0:
-                case VIRTUAL_KEY.VK_NUMPAD0:
-                    ZoomActual();
-                    return true;
-                case VIRTUAL_KEY.VK_9:
-                case VIRTUAL_KEY.VK_NUMPAD9:
-                    ZoomFit();
-                    return true;
-                case VIRTUAL_KEY.VK_D:
-                    _document.DuplicateSelected();
-                    return true;
-                case VIRTUAL_KEY.VK_OEM_6:   // ]
-                    _document.Reorder(shift ? LayerMove.Front : LayerMove.Forward);
-                    return true;
-                case VIRTUAL_KEY.VK_OEM_4:   // [
-                    _document.Reorder(shift ? LayerMove.Back : LayerMove.Backward);
-                    return true;
-            }
-            return ToggleTextFormat(key);
-        }
+        return control ? OnShortcut(key, shift) || ToggleTextFormat(key) : OnPlainKey(key, shift);
+    }
 
+    private void OnPickerKey(EditorChrome chrome, VIRTUAL_KEY key)
+    {
+        switch (key)
+        {
+            case VIRTUAL_KEY.VK_ESCAPE:
+                chrome.PickerClosed(_settings);
+                if (chrome.SettingsChanged) { chrome.SettingsChanged = false; _settingsChanged(); }
+                Invalidate();
+                break;
+
+            case VIRTUAL_KEY.VK_I:
+                Post(PickFromScreen);
+                break;
+        }
+    }
+
+    /// <summary>The Ctrl shortcuts.</summary>
+    private bool OnShortcut(VIRTUAL_KEY key, bool shift)
+    {
+        switch (key)
+        {
+            case VIRTUAL_KEY.VK_Z:
+                if (shift) Redo(); else Undo();
+                return true;
+            case VIRTUAL_KEY.VK_Y:
+                Redo();
+                return true;
+            case VIRTUAL_KEY.VK_S:
+                Post(() => RunFileAction(Save));
+                return true;
+            case VIRTUAL_KEY.VK_C:
+                Post(() => RunFileAction(CopyToClipboard));
+                return true;
+            case VIRTUAL_KEY.VK_OEM_PLUS:
+            case VIRTUAL_KEY.VK_ADD:
+                ZoomBy(Viewport.Step, null);
+                return true;
+            case VIRTUAL_KEY.VK_OEM_MINUS:
+            case VIRTUAL_KEY.VK_SUBTRACT:
+                ZoomBy(1 / Viewport.Step, null);
+                return true;
+            case VIRTUAL_KEY.VK_0:
+            case VIRTUAL_KEY.VK_NUMPAD0:
+                ZoomActual();
+                return true;
+            case VIRTUAL_KEY.VK_9:
+            case VIRTUAL_KEY.VK_NUMPAD9:
+                ZoomFit();
+                return true;
+            case VIRTUAL_KEY.VK_D:
+                _document.DuplicateSelected();
+                return true;
+            case VIRTUAL_KEY.VK_OEM_6:   // ]
+                _document.Reorder(shift ? LayerMove.Front : LayerMove.Forward);
+                return true;
+            case VIRTUAL_KEY.VK_OEM_4:   // [
+                _document.Reorder(shift ? LayerMove.Back : LayerMove.Backward);
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Keys without Ctrl: nudging, deleting, leaving, and the tools' letters.</summary>
+    private bool OnPlainKey(VIRTUAL_KEY key, bool shift)
+    {
         // With nothing selected the arrows are not ours.
         if (key is VIRTUAL_KEY.VK_LEFT or VIRTUAL_KEY.VK_RIGHT or VIRTUAL_KEY.VK_UP or VIRTUAL_KEY.VK_DOWN
             && _document.Selected is not null)
@@ -705,7 +698,6 @@ public sealed partial class EditorWindow
         var pointer = PointerNow() ?? _clientPointer;
         if (InCanvas(pointer)) SetToolCursor(pointer);
     }
-
 
     private static bool KeyDown(VIRTUAL_KEY key) => (Functions.GetKeyState((int)key) & 0x8000) != 0;
 

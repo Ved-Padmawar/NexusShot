@@ -42,7 +42,7 @@ internal readonly struct ShellItemRef : IDisposable
         _wrapper = wrappers.GetOrCreateObjectForComInstance(pointer, CreateObjectFlags.UniqueInstance);
     }
 
-    internal FolderPicker.IShellItem Item => (FolderPicker.IShellItem)_wrapper;
+    internal FileDialog.IShellItem Item => (FileDialog.IShellItem)_wrapper;
 
     /// <summary>The raw reference, for an interface that takes the item untyped.</summary>
     internal IntPtr Pointer => _pointer;

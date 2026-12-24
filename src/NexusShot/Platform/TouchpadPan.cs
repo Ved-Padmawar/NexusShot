@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.Marshalling;
 using NexusShot.Core;
+using static NexusShot.Platform.SystemInterop;
 
 namespace NexusShot.Platform;
 
@@ -14,7 +15,6 @@ public sealed partial class TouchpadPan : IDisposable
     /// <summary>The one moment a viewport can claim a touchpad contact.</summary>
     public const uint DM_POINTERHITTEST = 0x0250;
 
-    private const uint CLSCTX_INPROC_SERVER = 1;
     private const int PT_TOUCHPAD = 5;
     private const float Size = 1000;
 
@@ -167,9 +167,6 @@ public sealed partial class TouchpadPan : IDisposable
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct RECT { public int left, top, right, bottom; }
-
-    [LibraryImport("ole32.dll")]
-    private static partial int CoCreateInstance(in Guid clsid, IntPtr outer, uint context, in Guid iid, out IntPtr instance);
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

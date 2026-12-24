@@ -24,13 +24,13 @@ public static partial class Monitors
     /// just took belongs, rather than wherever the shell happens to be.</summary>
     public static RectInt WorkAreaUnderCursor()
     {
-        GetCursorPos(out var cursor);
+        WindowInterop.GetCursorPos(out var cursor);
         var monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
         return WorkAreaOf(monitor);
     }
 
     /// <summary>The monitor a desktop point is on.</summary>
-    public static IntPtr At(int x, int y) => MonitorFromPoint(new POINT { X = x, Y = y }, MONITOR_DEFAULTTONEAREST);
+    public static IntPtr At(int x, int y) => MonitorFromPoint(new WindowInterop.POINT { X = x, Y = y }, MONITOR_DEFAULTTONEAREST);
 
     /// <summary>Every monitor's full bounds, taskbar included: what the region picker's Screen mode
     /// takes.</summary>
@@ -70,9 +70,6 @@ public static partial class Monitors
     private struct RECT { public int Left, Top, Right, Bottom; }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct POINT { public int X, Y; }
-
-    [StructLayout(LayoutKind.Sequential)]
     private struct MONITORINFO
     {
         public uint cbSize;
@@ -85,7 +82,7 @@ public static partial class Monitors
     private static partial IntPtr MonitorFromWindow(IntPtr window, uint flags);
 
     [LibraryImport("user32.dll")]
-    private static partial IntPtr MonitorFromPoint(POINT point, uint flags);
+    private static partial IntPtr MonitorFromPoint(WindowInterop.POINT point, uint flags);
 
     [LibraryImport("user32.dll", EntryPoint = "GetMonitorInfoW")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -93,7 +90,7 @@ public static partial class Monitors
 
     public static double DpiScaleUnderCursor(IntPtr fallbackWindow)
     {
-        GetCursorPos(out var cursor);
+        WindowInterop.GetCursorPos(out var cursor);
         var monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
         if (TryGetDpiForMonitor(monitor, out var dpi)) return dpi / 96.0;
         return Functions.GetDpiForWindow(fallbackWindow) / 96.0;
@@ -109,10 +106,6 @@ public static partial class Monitors
         dpi = 96;
         return false;
     }
-
-    [LibraryImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool GetCursorPos(out POINT point);
 
     [LibraryImport("shcore.dll")]
     private static partial int GetDpiForMonitor(IntPtr monitor, int type, out uint dpiX, out uint dpiY);

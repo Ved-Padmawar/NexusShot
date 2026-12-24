@@ -30,6 +30,13 @@ public static partial class WindowInterop
     public static partial IntPtr GetForegroundWindow();
 
     [LibraryImport("user32.dll")]
+    public static partial uint GetWindowThreadProcessId(IntPtr window, out uint process);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool DestroyIcon(IntPtr icon);
+
+    [LibraryImport("user32.dll")]
     public static partial uint GetDoubleClickTime();
 
     [LibraryImport("user32.dll", SetLastError = true)]

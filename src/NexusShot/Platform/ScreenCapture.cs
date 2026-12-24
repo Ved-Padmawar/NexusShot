@@ -2,6 +2,7 @@
 using System.Runtime.InteropServices;
 using NexusShot.Core;
 using NexusShot.Render;
+using static NexusShot.Platform.SystemInterop;
 
 namespace NexusShot.Platform;
 
@@ -43,7 +44,7 @@ public static partial class ScreenCapture
     /// the screen shows in its frame - overlapping windows included.</summary>
     public static DecodedImage CaptureActiveWindow(bool includeCursor)
     {
-        var window = GetForegroundWindow();
+        var window = WindowInterop.GetForegroundWindow();
         if (window == IntPtr.Zero || FrameBounds(window) is not { } bounds)
             throw new InvalidOperationException("Could not determine the active window.");
 
@@ -85,7 +86,7 @@ public static partial class ScreenCapture
         for (var window = GetTopWindow(IntPtr.Zero); window != IntPtr.Zero; window = GetWindow(window, GW_HWNDNEXT))
         {
             if (!WindowInterop.IsWindowVisible(window) || IsIconic(window)) continue;
-            if ((WindowInterop.GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0) continue;
+            if ((WindowInterop.GetWindowLongPtrW(window, GWL_EXSTYLE) & (nint)WindowConstants.WS_EX_TRANSPARENT) != 0) continue;
             if (DwmGetWindowAttribute(window, DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0) continue;
             if (IsDesktop(window)) continue;
             if (FrameBounds(window) is { Width: > 0, Height: > 0 } bounds) found.Add(bounds);
@@ -115,7 +116,6 @@ public static partial class ScreenCapture
     private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
     private const int DWMWA_CLOAKED = 14;
     private const int GWL_EXSTYLE = -20;
-    private const nint WS_EX_TRANSPARENT = 0x00000020;
     private const uint GW_HWNDNEXT = 2;
 
     /// <summary>
@@ -147,9 +147,9 @@ public static partial class ScreenCapture
                 throw new InvalidOperationException("Could not create a capture device context.");
 
             // A top-down 32bpp DIB, so the bits come back in the layout WIC wants without a flip.
-            var header = new BITMAPINFOHEADER
+            var header = new SystemInterop.BITMAPINFOHEADER
             {
-                biSize = (uint)sizeof(BITMAPINFOHEADER),
+                biSize = (uint)sizeof(SystemInterop.BITMAPINFOHEADER),
                 biWidth = bounds.Width,
                 biHeight = -bounds.Height,      // negative: top-down
                 biPlanes = 1,
@@ -305,8 +305,6 @@ public static partial class ScreenCapture
             source.Slice(from, area.Width * 4).CopyTo(target.Slice(to, area.Width * 4));
         }
     }
-
-    [LibraryImport("user32.dll", SetLastError = true)] private static partial IntPtr GetForegroundWindow();
     [LibraryImport("dwmapi.dll", SetLastError = true)] private static partial int DwmGetWindowAttribute(IntPtr window, int attr, out WindowInterop.RECT value, int size);
     [LibraryImport("dwmapi.dll", SetLastError = true)] private static partial int DwmGetWindowAttribute(IntPtr window, int attr, out int value, int size);
     [LibraryImport("user32.dll")] private static partial IntPtr GetTopWindow(IntPtr window);
@@ -315,44 +313,18 @@ public static partial class ScreenCapture
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool IsIconic(IntPtr window);
     [LibraryImport("user32.dll", EntryPoint = "GetClassNameW")] private static unsafe partial int GetClassNameW(IntPtr window, char* name, int capacity);
-    [LibraryImport("user32.dll", SetLastError = true)] private static partial IntPtr GetDC(IntPtr window);
-    [LibraryImport("user32.dll", SetLastError = true)] private static partial int ReleaseDC(IntPtr window, IntPtr dc);
 
     [LibraryImport("gdi32.dll", SetLastError = true)] private static partial IntPtr CreateCompatibleDC(IntPtr dc);
     [LibraryImport("gdi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool DeleteDC(IntPtr dc);
     [LibraryImport("gdi32.dll", SetLastError = true)] private static partial IntPtr SelectObject(IntPtr dc, IntPtr obj);
-    [LibraryImport("gdi32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool DeleteObject(IntPtr obj);
 
     [LibraryImport("gdi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool BitBlt(
         IntPtr destination, int x, int y, int width, int height,
         IntPtr source, int sourceX, int sourceY, int rop);
-
-    [LibraryImport("gdi32.dll", SetLastError = true)]
-    private static partial IntPtr CreateDIBSection(
-        IntPtr dc, ref BITMAPINFOHEADER header, uint usage,
-        out IntPtr bits, IntPtr section, uint offset);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct BITMAPINFOHEADER
-    {
-        public uint biSize;
-        public int biWidth;
-        public int biHeight;
-        public ushort biPlanes;
-        public ushort biBitCount;
-        public uint biCompression;
-        public uint biSizeImage;
-        public int biXPelsPerMeter;
-        public int biYPelsPerMeter;
-        public uint biClrUsed;
-        public uint biClrImportant;
-    }
 }
 
 /// <summary>An integer rectangle, for screen coordinates.</summary>

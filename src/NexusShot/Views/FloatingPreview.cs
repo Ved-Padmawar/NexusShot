@@ -1,6 +1,7 @@
 using NexusShot.Core;
 using NexusShot.Platform;
 using NexusShot.Render;
+using static NexusShot.Platform.WindowConstants;
 using static NexusShot.Views.MouseMessage;
 
 namespace NexusShot.Views;
@@ -11,27 +12,8 @@ namespace NexusShot.Views;
 /// interrupt what you were doing. Hovering reveals the actions; auto-dismiss pauses under the
 /// pointer and while pinned.
 /// </summary>
-public sealed partial class FloatingPreview : D2DRenderWindow
+public sealed partial class FloatingPreview : PopupWindow
 {
-    protected override void CreateRenderTarget()
-    {
-        RenderTarget?.Dispose();
-        RenderTarget = null;
-        RenderTarget = GraphicsBackend.CreateWindowTarget(Handle, ClientRect.Size.ToD2D_SIZE_U(), FactoryType, FactoryOptions, software: true);
-    }
-    // This tool window has no taskbar icon; avoid the dependency's per-window owned icon.
-    protected override DirectN.Extensions.Utilities.Icon? LoadCreationIcon() => null;
-    private const uint WS_POPUP = 0x80000000;
-    private const uint WS_EX_TOPMOST = 0x00000008;
-    private const uint WS_EX_TOOLWINDOW = 0x00000080;
-    private const uint WS_EX_NOACTIVATE = 0x08000000;
-
-    private const uint WmMouseMove = 0x0200;
-    private const uint WmLButtonDown = 0x0201;
-    private const uint WmLButtonUp = 0x0202;
-    private const uint WmMouseLeave = 0x02A3;
-    private const uint WmTimer = 0x0113;
-
     private const nuint DismissTimerId = 1;
     private const nuint DismissAnimationTimerId = 2;
     private const nuint CopyFeedbackTimerId = 3;
@@ -51,8 +33,6 @@ public sealed partial class FloatingPreview : D2DRenderWindow
     private readonly QuickAccess _stack;
     private readonly QuickAccessCard _card;
 
-    private D2DResources? _resources;
-    private Ui? _ui;
     private ImageSurface? _thumbnail;
 
     /// <summary>The CPU copy behind <see cref="_thumbnail"/>, kept so a drag does not re-decode.</summary>
@@ -65,13 +45,8 @@ public sealed partial class FloatingPreview : D2DRenderWindow
     public event Action<FloatingPreview>? Dismissed;
     public event Action<ScreenshotHistoryItem>? EditRequested;
 
-    private double _scale = 1;
-    private double S(double units) => units * _scale;
-
     public FloatingPreview(QuickAccess stack, QuickAccessCard card)
-        : base("NexusShot preview",
-            (WINDOW_STYLE)WS_POPUP,
-            (WINDOW_EX_STYLE)(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))
+        : base("NexusShot preview", WS_EX_NOACTIVATE)
     {
         _stack = stack;
         _card = card;
@@ -97,15 +72,13 @@ public sealed partial class FloatingPreview : D2DRenderWindow
     private static Size CardSize(double scale) =>
         new(Math.Round(CardLayout.Width * scale), Math.Round(CardLayout.Height * scale));
 
-    private Rect Scaled(Rect design) => new(S(design.X), S(design.Y), S(design.Width), S(design.Height));
-
     /// <summary>Places the card at its slot in the bottom-left stack.</summary>
     public void PlaceAt(RectInt workArea, double scale, double stackOffset)
     {
         // A reflow must not fight the dismissal slide.
         if (_dismissing) return;
 
-        _scale = scale;
+        Scale = scale;
         var size = CardSize(scale);
 
         var slot = CardLayout.Slot(workArea.ToRect(), size, Math.Round(EdgeMargin * scale), Math.Round(stackOffset),
@@ -147,19 +120,14 @@ public sealed partial class FloatingPreview : D2DRenderWindow
         WindowInterop.SetDwmAttribute(Handle, WindowInterop.DWMWA_BORDER_COLOR, border);
     }
 
-    protected override void Render(IComObject<ID2D1HwndRenderTarget> renderTarget)
+    protected override void Draw(Ui ui, IComObject<ID2D1RenderTarget> target)
     {
-        using var target = renderTarget.AsRenderTarget();
-        target.Object.SetDpi(96, 96);
-
-        _resources ??= new D2DResources(target);
-        _ui ??= new Ui(_resources);
-        _ui.Theme = Theme;
+        ui.Theme = Theme;
 
         var client = ClientRect;
         var card = new Rect(0, 0, client.Width, client.Height);
 
-        renderTarget.Clear(new D3DCOLORVALUE(0, 0, 0, 0));
+        target.Clear(new D3DCOLORVALUE(0, 0, 0, 0));
 
         if (_thumbnail is null)
         {
@@ -180,7 +148,7 @@ public sealed partial class FloatingPreview : D2DRenderWindow
             }
         }
 
-        _ui.BeginFrame(target, PointerInClient());
+        ui.BeginFrame(target, PointerInClient());
 
         // Covered edge to edge; DWM rounds the window, so the overhang is clipped with the corners.
         target.DrawBitmap(
@@ -188,12 +156,12 @@ public sealed partial class FloatingPreview : D2DRenderWindow
             D2D1_BITMAP_INTERPOLATION_MODE.D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
             AnnotationRenderer.ToRect(Scaled(CardLayout.Image(new Size(_thumbnail.Width, _thumbnail.Height)))));
 
-        if (_card.IsPinned && !_hovered) DrawPin(_ui);
-        if (_hovered) DrawActions(_ui, card);
+        if (_card.IsPinned && !_hovered) DrawPin(ui);
+        if (_hovered) DrawActions(ui, card);
 
-        _ui.EndFrame();
+        ui.EndFrame();
 
-        if (_ui.ClickedThisFrame) Invalidate();
+        if (ui.ClickedThisFrame) Invalidate();
     }
 
     /// <summary>Dismisses the card without acting on the capture.</summary>
@@ -220,7 +188,7 @@ public sealed partial class FloatingPreview : D2DRenderWindow
     private void StartDismissAnimation()
     {
         var style = WindowInterop.GetWindowLongPtrW(Handle, GWL_EXSTYLE);
-        WindowInterop.SetWindowLongPtrW(Handle, GWL_EXSTYLE, style | WS_EX_LAYERED);
+        WindowInterop.SetWindowLongPtrW(Handle, GWL_EXSTYLE, style | (nint)WS_EX_LAYERED);
 
         // A freshly layered window has no alpha set and may stop painting; pin it opaque first.
         WindowInterop.SetLayeredAlpha(Handle, 255);
@@ -268,22 +236,15 @@ public sealed partial class FloatingPreview : D2DRenderWindow
     /// <summary>True while DoDragDrop's modal loop runs with this card as the source.</summary>
     private bool _dragging;
 
-    private Point PointerInClient()
-    {
-        WindowInterop.GetCursorPos(out var screen);
-        WindowInterop.ScreenToClient(Handle, ref screen);
-        return new Point(screen.X, screen.Y);
-    }
-
     protected override LRESULT? WindowProc(HWND hwnd, uint msg, WPARAM wParam, LPARAM lParam)
     {
         // A card on its way out takes no further input; only its animation timer still runs.
-        if (_dismissing && msg is WmMouseMove or WmLButtonDown or WmLButtonUp or WmMouseLeave)
+        if (_dismissing && msg is WM_MOUSEMOVE or WM_LBUTTONDOWN or WM_LBUTTONUP or WM_MOUSELEAVE)
             return new LRESULT { Value = 0 };
 
         switch (msg)
         {
-            case WmMouseMove:
+            case WM_MOUSEMOVE:
                 if (!_hovered)
                 {
                     _hovered = true;
@@ -291,29 +252,7 @@ public sealed partial class FloatingPreview : D2DRenderWindow
                     ApplyDwmChrome();
                 }
 
-                // Past the threshold, button down, not on an action: a drag out of the app.
-                if (_pressOrigin is { } origin && !_pressedAction)
-                {
-                    var now = PointerInClient();
-                    if (Math.Abs(now.X - origin.X) >= 6 || Math.Abs(now.Y - origin.Y) >= 6)
-                    {
-                        _pressOrigin = null;
-                        _ui?.CancelPress();
-
-                        // DoDragDrop needs the mouse; holding capture would starve it.
-                        if (WindowInterop.GetCapture() == Handle) WindowInterop.ReleaseCapture();
-
-                        // DoDragDrop pumps timers while the cursor is off the card; hold the countdown.
-                        _dragging = true;
-                        bool dropped;
-                        try { dropped = FileDrag.Start(_card.Item.FilePath, BuildDragImage(origin)); }
-                        finally { _dragging = false; }
-                        if (dropped) Post(Dismiss);
-
-                        return new LRESULT { Value = 0 };
-                    }
-                }
-
+                if (TryDragOut()) return new LRESULT { Value = 0 };
                 Invalidate();
                 return new LRESULT { Value = 0 };
 
@@ -321,32 +260,32 @@ public sealed partial class FloatingPreview : D2DRenderWindow
                 _dispatch.Drain();
                 return new LRESULT { Value = 0 };
 
-            case WmMouseLeave:
+            case WM_MOUSELEAVE:
                 // A live press may be a drag leaving the card, so it is not cancelled here.
                 _hovered = false;
                 ApplyDwmChrome();
                 Invalidate();
                 return new LRESULT { Value = 0 };
 
-            case WmLButtonDown:
+            case WM_LBUTTONDOWN:
                 var press = ClientPoint(lParam);
-                _ui?.NotePress(press);
+                Ui?.NotePress(press);
                 _pressOrigin = press;
-                _pressedAction = CardLayout.ButtonAt(new Point(press.X / _scale, press.Y / _scale)) is not null;
+                _pressedAction = CardLayout.ButtonAt(new Point(press.X / Scale, press.Y / Scale)) is not null;
 
                 // Captured, or moves stop as the cursor leaves - exactly when a drag-out begins.
                 WindowInterop.SetCapture(Handle);
                 Invalidate();
                 return new LRESULT { Value = 0 };
 
-            case WmLButtonUp:
-                _ui?.NoteRelease(ClientPoint(lParam));
+            case WM_LBUTTONUP:
+                Ui?.NoteRelease(ClientPoint(lParam));
                 _pressOrigin = null;
                 if (WindowInterop.GetCapture() == Handle) WindowInterop.ReleaseCapture();
                 Invalidate();
                 return new LRESULT { Value = 0 };
 
-            case WmTimer:
+            case WM_TIMER:
                 if ((nuint)wParam.Value == CopyFeedbackTimerId)
                 {
                     StepCopyFeedback();
@@ -363,6 +302,29 @@ public sealed partial class FloatingPreview : D2DRenderWindow
                 return new LRESULT { Value = 0 };
         }
         return base.WindowProc(hwnd, msg, wParam, lParam);
+    }
+
+    /// <summary>Starts a drag out of the app once a press off the actions has moved past the threshold,
+    /// and runs it to its drop. False when this move started none.</summary>
+    private bool TryDragOut()
+    {
+        if (_pressOrigin is not { } origin || _pressedAction) return false;
+        var now = PointerInClient();
+        if (Math.Abs(now.X - origin.X) < 6 && Math.Abs(now.Y - origin.Y) < 6) return false;
+
+        _pressOrigin = null;
+        Ui?.CancelPress();
+
+        // DoDragDrop needs the mouse; holding capture would starve it.
+        if (WindowInterop.GetCapture() == Handle) WindowInterop.ReleaseCapture();
+
+        // DoDragDrop pumps timers while the cursor is off the card; hold the countdown.
+        _dragging = true;
+        bool dropped;
+        try { dropped = FileDrag.Start(_card.Item.FilePath, BuildDragImage(origin)); }
+        finally { _dragging = false; }
+        if (dropped) Post(Dismiss);
+        return true;
     }
 
     /// <summary>The card itself, as the picture that follows the cursor. The hotspot is where the
@@ -383,33 +345,25 @@ public sealed partial class FloatingPreview : D2DRenderWindow
             Math.Clamp((int)y, 0, decoded.Height));
     }
 
-
     protected override void OnDestroyed(object? sender, EventArgs e)
     {
         _dispatch.Clear();
         WindowInterop.KillTimer(Handle, CopyFeedbackTimerId);
         WindowInterop.KillTimer(Handle, DismissTimerId);
         WindowInterop.KillTimer(Handle, DismissAnimationTimerId);
-        _thumbnail?.Dispose();
-        _thumbnailPixels?.Dispose();
-        _resources?.Dispose();
-        _thumbnail = null;
-        _thumbnailPixels = null;
-        _resources = null;
-
-        // Clear our reference as part of explicit window teardown.
-        RenderTarget?.Dispose();
-        RenderTarget = null;
         base.OnDestroyed(sender, e);
     }
 
-    private static readonly IntPtr HWND_TOPMOST = new(-1);
-    private const uint SWP_NOSIZE = 0x0001;
-    private const uint SWP_NOACTIVATE = 0x0010;
-    private const uint SWP_SHOWWINDOW = 0x0040;
+    protected override void ReleaseResources()
+    {
+        _thumbnail?.Dispose();
+        _thumbnailPixels?.Dispose();
+        _thumbnail = null;
+        _thumbnailPixels = null;
+        base.ReleaseResources();
+    }
 
     private const int GWL_EXSTYLE = -20;
-    private const nint WS_EX_LAYERED = 0x00080000;
 
     /// <summary>DWMWA_COLOR_NONE: suppresses the frame's border entirely.</summary>
     private const int DWMWA_COLOR_NONE = unchecked((int)0xFFFFFFFE);

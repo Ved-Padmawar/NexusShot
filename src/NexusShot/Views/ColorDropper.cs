@@ -1,6 +1,7 @@
 using NexusShot.Core;
 using NexusShot.Platform;
 using NexusShot.Render;
+using static NexusShot.Platform.WindowConstants;
 using static NexusShot.Views.MouseMessage;
 
 namespace NexusShot.Views;
@@ -13,39 +14,21 @@ namespace NexusShot.Views;
 /// before the window appears, drawn full-screen. Sampling the snapshot rather than the live screen
 /// means the loupe can never sample itself.
 /// </summary>
-public sealed unsafe class ColorDropper : D2DRenderWindow
+public sealed unsafe class ColorDropper : PopupWindow
 {
-    protected override void CreateRenderTarget()
-    {
-        RenderTarget?.Dispose();
-        RenderTarget = null;
-        RenderTarget = GraphicsBackend.CreateWindowTarget(Handle, ClientRect.Size.ToD2D_SIZE_U(), FactoryType, FactoryOptions);
-    }
-    protected override DirectN.Extensions.Utilities.Icon? LoadCreationIcon() => null;
-
-    private const uint WS_POPUP = 0x80000000;
-    private const uint WS_EX_TOPMOST = 0x00000008;
-    private const uint WS_EX_TOOLWINDOW = 0x00000080;
-
-    private const uint WmMouseMove = 0x0200;
-    private const uint WmLButtonDown = 0x0201;
-    private const uint WmRButtonDown = 0x0204;
-    private const uint WmKeyDown = 0x0100;
-    private const uint WmSetCursor = 0x0020;
+    protected override bool Software => false;
 
     private readonly RectInt _desktop;
     private readonly DecodedImage _pixels;
     private readonly Theme _theme;
 
-    private D2DResources? _resources;
-    private Ui? _ui;
     private ImageSurface? _snapshot;
     private Point _cursor = new(-1, -1);
 
     public Rgba? Picked { get; private set; }
 
     private ColorDropper(RectInt desktop, DecodedImage pixels, Theme theme)
-        : base("NexusShot eyedropper", (WINDOW_STYLE)WS_POPUP, (WINDOW_EX_STYLE)(WS_EX_TOPMOST | WS_EX_TOOLWINDOW))
+        : base("NexusShot eyedropper")
     {
         _desktop = desktop;
         _pixels = pixels;
@@ -76,21 +59,16 @@ public sealed unsafe class ColorDropper : D2DRenderWindow
         }
     }
 
-    protected override void Render(IComObject<ID2D1HwndRenderTarget> renderTarget)
+    protected override void Draw(Ui ui, IComObject<ID2D1RenderTarget> target)
     {
-        using var target = renderTarget.AsRenderTarget();
-        target.Object.SetDpi(96, 96);
-
-        if (_resources is null)
+        if (_snapshot is null)
         {
-            _resources = new D2DResources(target);
-            _ui = new Ui(_resources) { Theme = _theme };
             using var context = target.AsDeviceContext();
-            if (context is not null) _snapshot = ImageSurface.Upload(_pixels, context);
+            if (context is null) return;
+            _snapshot = ImageSurface.Upload(_pixels, context);
         }
-        if (_snapshot is null || _ui is null) return;
 
-        var ui = _ui;
+        ui.Theme = _theme;
         ui.Scale = Functions.GetDpiForWindow(Handle) / 96.0;
         ui.BeginFrame(target, _cursor);
 
@@ -107,52 +85,36 @@ public sealed unsafe class ColorDropper : D2DRenderWindow
     {
         switch (msg)
         {
-            case WmSetCursor:
+            case WM_SETCURSOR:
                 DirectN.Extensions.Utilities.Cursor.Set(DirectN.Extensions.Utilities.Cursor.Cross);
                 return new LRESULT { Value = 1 };
 
-            case WmMouseMove:
+            case WM_MOUSEMOVE:
                 _cursor = ClientPoint(lParam);
                 Invalidate();
                 return new LRESULT { Value = 0 };
 
-            case WmLButtonDown:
+            case WM_LBUTTONDOWN:
                 var picked = ClientPoint(lParam);
                 Picked = _pixels.OpaquePixelAt((int)picked.X, (int)picked.Y);
                 Close();
                 return new LRESULT { Value = 0 };
 
-            case WmRButtonDown:
+            case WM_RBUTTONDOWN:
                 Close();
                 return new LRESULT { Value = 0 };
 
-            case WmKeyDown:
+            case WM_KEYDOWN:
                 if ((VIRTUAL_KEY)(ulong)wParam.Value == VIRTUAL_KEY.VK_ESCAPE) Close();
                 return new LRESULT { Value = 0 };
         }
         return base.WindowProc(hwnd, msg, wParam, lParam);
     }
 
-    /// <summary>A full-desktop snapshot is the largest bitmap the app makes, so it goes the moment
-    /// the window does rather than waiting for Dispose.</summary>
-    protected override void OnDestroyed(object? sender, EventArgs e)
-    {
-        ReleaseResources();
-        base.OnDestroyed(sender, e);
-    }
-
-    private void ReleaseResources()
+    protected override void ReleaseResources()
     {
         _snapshot?.Dispose();
         _snapshot = null;
-        _ui = null;
-        _resources?.Dispose();
-        _resources = null;
-    }
-
-    protected override void Dispose(bool disposing)
-    {
-        ReleaseResources();
-        base.Dispose(disposing);
+        base.ReleaseResources();
     }
 }

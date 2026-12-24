@@ -79,12 +79,8 @@ public static partial class AppIcon
 
     public static void Destroy(IntPtr icon)
     {
-        if (icon != IntPtr.Zero) DestroyIcon(icon);
+        if (icon != IntPtr.Zero) WindowInterop.DestroyIcon(icon);
     }
-
-    [LibraryImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool DestroyIcon(IntPtr icon);
 
     [LibraryImport("user32.dll", EntryPoint = "SendMessageW")]
     private static partial IntPtr SendMessageW(IntPtr window, uint message, int wParam, IntPtr lParam);

@@ -22,9 +22,9 @@ public sealed class App : IDisposable
     private readonly TrayIcon _tray;
     private readonly Hotkeys _hotkeys;
     private readonly CapturePipeline _pipeline;
-    private FolderWatcher? _watcher;
+    private readonly CaptureCoordinator _captures;
+    private readonly LibrarySync _sync;
     private readonly TextIndex _texts;
-    private readonly TextIndexer _indexer;
 
     public App()
     {
@@ -35,13 +35,14 @@ public sealed class App : IDisposable
         _texts = _storage.LoadTextIndex();
 
         _main = new MainWindow(_storage, _settings, _history) { Texts = _texts };
-        _indexer = new TextIndexer(_settings, (path, version, language, text) => _main.Post(() => Indexed(path, version, language, text)));
         _pipeline = new CapturePipeline(_storage, _settings, _history, _main);
-        _main.CaptureRequested += Capture;
-        _main.CaptureTextRequested += CaptureText;
-        _main.PasteRequested += Paste;
+        _captures = new CaptureCoordinator(_settings, _main, _pipeline);
+        _sync = new LibrarySync(_storage, _settings, _history, _texts, _main, _pipeline);
+        _main.CaptureRequested += _captures.Capture;
+        _main.CaptureTextRequested += _captures.CaptureText;
+        _main.PasteRequested += _captures.Paste;
         _main.CaptureDeleted += _pipeline.ForgetCapture;
-        _main.TimedCaptureRequested += TimedCapture;
+        _main.TimedCaptureRequested += _captures.TimedCapture;
         _main.HotkeysChanged += ApplyHotkeys;
         _main.InstallRequested += InstallUpdate;
         _main.UnsavedEditors = () => _pipeline.UnsavedEditors;
@@ -58,10 +59,7 @@ public sealed class App : IDisposable
 
         _main.SettingsChanged += OnSettingsChanged;
         _main.ThemeChanged += RethemeEditors;
-        WatchSaveFolder();
-
-        // The watcher sees only later changes; this picks up captures already in the folder.
-        SyncHistory();
+        _sync.Start();
         _ = Task.Run(ExportRequest.ClearExpiredShares);
 
         // Rewrites a Run entry from an older build, which had no --startup flag.
@@ -74,7 +72,6 @@ public sealed class App : IDisposable
         _main.MessageIntercept = OnMessage;
     }
 
-    /// <summary>A login launch starts in the tray with no window; the hotkeys are live either way.</summary>
     /// <summary>Starts with what the launch asked for: the Library, a file in the editor, a capture,
     /// or - at sign-in - nothing but the tray.</summary>
     public void Run(LaunchRequest request)
@@ -91,161 +88,103 @@ public sealed class App : IDisposable
     /// <summary>The answer to a message that was ours, or null to leave it to the window.</summary>
     private long? OnMessage(uint message, long wParam, long lParam)
     {
-        // Unsaved edits hold a shutdown: saving would overwrite files the user never chose to save.
-        if (message == SessionLifetime.WM_QUERYENDSESSION)
+        switch (message)
         {
-            var unsaved = _pipeline.UnsavedEditors;
-            if (unsaved == 0) return null;
-            SessionLifetime.BlockEnd(_main.Handle, unsaved == 1 ? "An open editor has unsaved changes." : $"{unsaved} open editors have unsaved changes.");
-            return 0;
-        }
+            case SessionLifetime.WM_QUERYENDSESSION:
+                return OnQueryEndSession();
 
-        // No Exit runs when the session ends, so write out what it would.
-        if (message == SessionLifetime.WM_ENDSESSION)
-        {
-            SessionLifetime.AllowEnd(_main.Handle);
-            if (wParam != 0)
-            {
-                _storage.SaveHistory(_history);
-                _storage.SaveSettings(_settings);
-                _storage.SaveTextIndex(_texts);
-                Log.Info("app.session_end");
-            }
-            return null;
-        }
+            case SessionLifetime.WM_ENDSESSION:
+                OnEndSession(ending: wParam != 0);
+                return null;
 
-        if (message == Platform.SingleInstance.WM_COPYDATA)
-        {
             // Read now, while the sender's buffer lives; handled after returning, which frees the sender.
-            return Platform.SingleInstance.ReadForwarded(lParam) is { } request && Accept(request)
-                ? Platform.SingleInstance.Accepted
-                : 0;
+            case Platform.SingleInstance.WM_COPYDATA:
+                return Platform.SingleInstance.ReadForwarded(lParam) is { } request && Accept(request)
+                    ? Platform.SingleInstance.Accepted
+                    : 0;
+
+            case TrayIcon.WM_TRAY:
+                OnTray(_tray.OnMessage(lParam));
+                return 0;
+
+            case Hotkeys.WM_HOTKEY:
+                return OnHotkey(_hotkeys.Resolve(wParam)) ? 0 : null;
         }
+
+        // Registered at run time, so not constants a switch can name. Zero means registration failed.
+        if (message == 0) return null;
 
         // A second launch asking us to come to the front.
-        if (Platform.SingleInstance.WM_SHOW_EXISTING != 0 && message == Platform.SingleInstance.WM_SHOW_EXISTING)
+        if (message == Platform.SingleInstance.WM_SHOW_EXISTING)
         {
-            ShowMain();
+            _main.Reveal();
             return 0;
         }
 
-        if (TrayIcon.WM_TASKBARCREATED != 0 && message == TrayIcon.WM_TASKBARCREATED)
+        if (message == TrayIcon.WM_TASKBARCREATED)
         {
             _tray.Add();
             return 0;
         }
-
-        if (message == TrayIcon.WM_TRAY)
-        {
-            switch (_tray.OnMessage(lParam))
-            {
-                case TrayIcon.Command.CaptureRegion:
-                    Capture(CaptureMode.Region);
-                    return 0;
-                case TrayIcon.Command.CaptureFullScreen:
-                    Capture(CaptureMode.FullScreen);
-                    return 0;
-                case TrayIcon.Command.CaptureWindow:
-                    Capture(CaptureMode.ActiveWindow);
-                    return 0;
-                case TrayIcon.Command.TimedCapture:
-                    TimedCapture();
-                    return 0;
-                case TrayIcon.Command.CaptureText:
-                    CaptureText();
-                    return 0;
-                case TrayIcon.Command.RestoreClosed:
-                    _pipeline.ToggleRestoreStrip();
-                    return 0;
-                case TrayIcon.Command.OpenMain:
-                    ShowMain();
-                    return 0;
-                case TrayIcon.Command.Exit:
-                    Exit();
-                    return 0;
-                default:
-                    return 0;
-            }
-        }
-
-        if (message == Hotkeys.WM_HOTKEY)
-        {
-            switch (_hotkeys.Resolve(wParam))
-            {
-                case HotkeyId.CaptureRegion:
-                    Capture(CaptureMode.Region);
-                    return 0;
-                case HotkeyId.CaptureFullScreen:
-                    Capture(CaptureMode.FullScreen);
-                    return 0;
-                case HotkeyId.CaptureActiveWindow:
-                    Capture(CaptureMode.ActiveWindow);
-                    return 0;
-                case HotkeyId.OpenMainWindow:
-                    ShowMain();
-                    return 0;
-                case HotkeyId.RestoreClosed:
-                    _pipeline.ToggleRestoreStrip();
-                    return 0;
-                case HotkeyId.CaptureText:
-                    CaptureText();
-                    return 0;
-                case HotkeyId.TimedCapture:
-                    TimedCapture();
-                    return 0;
-            }
-        }
         return null;
+    }
+
+    /// <summary>Unsaved edits hold a shutdown: saving would overwrite files the user never chose to save.</summary>
+    private long? OnQueryEndSession()
+    {
+        var unsaved = _pipeline.UnsavedEditors;
+        if (unsaved == 0) return null;
+        SessionLifetime.BlockEnd(_main.Handle, unsaved == 1 ? "An open editor has unsaved changes." : $"{unsaved} open editors have unsaved changes.");
+        return 0;
+    }
+
+    /// <summary>No Exit runs when the session ends, so this writes out what it would.</summary>
+    private void OnEndSession(bool ending)
+    {
+        SessionLifetime.AllowEnd(_main.Handle);
+        if (!ending) return;
+        SaveState();
+        Log.Info("app.session_end");
+    }
+
+    private void OnTray(TrayIcon.Command command)
+    {
+        switch (command)
+        {
+            case TrayIcon.Command.CaptureRegion: _captures.Capture(CaptureMode.Region); break;
+            case TrayIcon.Command.CaptureFullScreen: _captures.Capture(CaptureMode.FullScreen); break;
+            case TrayIcon.Command.CaptureWindow: _captures.Capture(CaptureMode.ActiveWindow); break;
+            case TrayIcon.Command.TimedCapture: _captures.TimedCapture(); break;
+            case TrayIcon.Command.CaptureText: _captures.CaptureText(); break;
+            case TrayIcon.Command.RestoreClosed: _pipeline.ToggleRestoreStrip(); break;
+            case TrayIcon.Command.OpenMain: _main.Reveal(); break;
+            case TrayIcon.Command.Exit: Exit(); break;
+        }
+    }
+
+    /// <summary>False for a key that is not one of ours.</summary>
+    private bool OnHotkey(HotkeyId? id)
+    {
+        switch (id)
+        {
+            case HotkeyId.CaptureRegion: _captures.Capture(CaptureMode.Region); return true;
+            case HotkeyId.CaptureFullScreen: _captures.Capture(CaptureMode.FullScreen); return true;
+            case HotkeyId.CaptureActiveWindow: _captures.Capture(CaptureMode.ActiveWindow); return true;
+            case HotkeyId.OpenMainWindow: _main.Reveal(); return true;
+            case HotkeyId.RestoreClosed: _pipeline.ToggleRestoreStrip(); return true;
+            case HotkeyId.CaptureText: _captures.CaptureText(); return true;
+            case HotkeyId.TimedCapture: _captures.TimedCapture(); return true;
+            default: return false;
+        }
     }
 
     /// <summary>Opens images in the editor: from Explorer, or handed over by a second launch.</summary>
     public void Open(IReadOnlyList<string> paths) => _pipeline.Open(paths);
 
-    /// <summary>Copied image files open as they are; a copied image is filed in the save folder like
-    /// a capture, so it has a name and a place in the Library, and opens in the editor.</summary>
-    private void Paste()
-    {
-        ClipboardReader.Pasted? pasted;
-        try { pasted = ClipboardReader.Read(); }
-        catch (Exception exception) when (exception is InvalidOperationException or IOException
-            or System.Runtime.InteropServices.ExternalException)
-        {
-            Log.Error("paste.read", exception);
-            UserFeedback.Error(_main.Handle, "Could not read the clipboard. Please retry.");
-            return;
-        }
-
-        if (pasted is null)
-        {
-            UserFeedback.Info(_main.Handle, "There is no image on the clipboard to open.");
-            return;
-        }
-        if (pasted.Image is not { } pixels)
-        {
-            Open(pasted.Files);
-            return;
-        }
-        _ = FilePasted(pixels, _settings.ScreenshotFolder, _settings.CaptureFormat);
-    }
-
-    private async Task FilePasted(DecodedImage pixels, string folder, ImageFormat format)
-    {
-        ScreenshotHistoryItem? item = null;
-        try { item = await MediaWorker.Run(() => CaptureStore.Save(pixels, folder, format)); }
-        catch (Exception exception) { Log.Error("paste.save", exception); }
-        finally { pixels.Dispose(); }
-        _main.Post(() =>
-        {
-            if (_disposed) return;
-            if (item is null) UserFeedback.Error(_main.Handle, "Could not save the pasted image. Check the save folder and available disk space.");
-            else _pipeline.LandInEditor(item);
-        });
-    }
-
     private void Handle(LaunchRequest request)
     {
         if (request.File is { } file) Open([file]);
-        if (request.Capture is { } capture && TryBeginCapture()) RunCapture(capture);
+        if (request.Capture is { } capture && _captures.TryBegin()) _captures.Run(capture);
     }
 
     /// <summary>Takes a forwarded request, answering whether it was taken. A capture claims the slot
@@ -254,198 +193,16 @@ public sealed class App : IDisposable
     {
         if (request.Capture is { } capture)
         {
-            if (!TryBeginCapture()) return false;
-            _main.Post(() => RunCapture(capture));
+            if (!_captures.TryBegin()) return false;
+            _main.Post(() => _captures.Run(capture));
         }
         if (request.File is { } file) _main.Post(() => Open([file]));
         return true;
     }
 
-    private void RunCapture(CaptureCommand capture)
-    {
-        switch (capture)
-        {
-            case CaptureCommand.Region: RunCapture(CaptureMode.Region, PickerMode.Region); break;
-            case CaptureCommand.Window: RunCapture(CaptureMode.ActiveWindow, PickerMode.Region); break;
-            case CaptureCommand.Screen: RunCapture(CaptureMode.FullScreen, PickerMode.Region); break;
-            case CaptureCommand.Text: RunCapture(CaptureMode.Region, PickerMode.Text); break;
-        }
-    }
-
-    private void ShowMain()
-    {
-        _main.Reveal();
-    }
-
-    /// <summary>
-    /// Takes a capture and hands it to the pipeline, which files it and shows a quick-access card.
-    ///
-    /// The shell is deliberately *not* hidden first: NexusShot's own window is a legitimate thing to
-    /// capture, and a tool that ducks out of the way cannot screenshot itself.
-    /// </summary>
-    private bool _captureRunning;
-    private bool _disposed;
-
-    /// <summary>What Enter repeats in the next pick. This session only: a region from another day,
-    /// or another monitor layout, is rarely the one wanted.</summary>
-    private RectInt? _lastRegion;
-
-    private void Capture(CaptureMode mode) => Capture(mode, PickerMode.Region);
-
-    /// <summary>Picks something to read. The picker can still be switched to take an image instead.</summary>
-    private void CaptureText() => Capture(CaptureMode.Region, PickerMode.Text);
-
-    private void Capture(CaptureMode mode, PickerMode picker)
-    {
-        if (TryBeginCapture()) RunCapture(mode, picker);
-    }
-
-    /// <summary>Claims the one capture slot; false while a capture is under way.</summary>
-    private bool TryBeginCapture()
-    {
-        if (_captureRunning) return false;
-        _captureRunning = true;
-        return true;
-    }
-
-    /// <summary>Runs a capture that holds the slot. The picker, for a region capture, opens in
-    /// <paramref name="picker"/>'s mode; its result is filed, or read when the picker ended in Text.</summary>
-    private void RunCapture(CaptureMode mode, PickerMode picker)
-    {
-        try
-        {
-            // Sampled before focus changes; a pointer drawn into a text capture would only hide letters.
-            var cursor = _settings.IncludeCursor && picker != PickerMode.Text;
-            var app = _settings.NameAfterApp ? ForegroundApp.Name() : null;
-            DecodedImage pixels;
-            if (mode == CaptureMode.FullScreen) pixels = ScreenCapture.CaptureFullScreen(cursor);
-            else if (mode == CaptureMode.ActiveWindow) pixels = ScreenCapture.CaptureActiveWindow(cursor);
-            else
-            {
-                if (RegionOverlay.Pick(cursor, Theme, _lastRegion, picker, _settings.ShowMagnifier) is not { } picked)
-                {
-                    _captureRunning = false;
-                    return;
-                }
-                _lastRegion = picked.Region;
-                if (picked.Text)
-                {
-                    _ = FinishCaptureText(picked.Pixels, _settings.OcrLanguage);
-                    return;
-                }
-                pixels = picked.Pixels;
-            }
-            if (_settings.ShutterSound) Shutter.Play();
-
-            // "Copy only" means the clipboard is the whole result, whatever the auto-copy setting says.
-            _ = FinishCapture(pixels, _settings.ScreenshotFolder,
-                _settings.CopyToClipboardAutomatically || _settings.AfterCapture == AfterCapture.CopyOnly,
-                _settings.CaptureFormat, app);
-        }
-        catch (Exception exception)
-        {
-            _captureRunning = false;
-            Log.Error("capture.failed", exception, mode.ToString());
-            UserFeedback.Error(_main.Handle, "Could not capture the screen. Please retry.");
-        }
-    }
-
-    /// <summary>The theme the pickers draw their accents in.</summary>
-    private Theme Theme => SystemTheme.Resolve(_settings.Theme, _settings.Accent);
-
-    private CountdownBadge? _countdown;
-
-    /// <summary>Counts down, then captures in the default mode. Asking again while it counts
-    /// cancels it.</summary>
-    private void TimedCapture()
-    {
-        if (_countdown is not null)
-        {
-            _countdown.Cancel();
-            return;
-        }
-        if (_captureRunning) return;
-
-        _countdown = new CountdownBadge(_settings.TimedCaptureSeconds);
-        _countdown.Dismissed += () => _countdown = null;
-        // Posted: Elapsed fires inside WM_DESTROY, too early for the region picker's own message loop.
-        _countdown.Elapsed += () => _main.Post(() => Capture(_settings.DefaultCaptureMode));
-        _countdown.Start();
-    }
-
-    /// <summary>Picks a region and copies the text in it. Nothing is saved and no card appears: the
-    /// text is the result, and a notification says how much there was.</summary>
-    private async Task FinishCaptureText(DecodedImage pixels, string? language)
-    {
-        var lines = 0;
-        Exception? failure = null;
-        try { lines = await MediaWorker.Run(() => TextRecognition.CopyText(pixels, language)); }
-        catch (Exception exception) { failure = exception; }
-        finally { pixels.Dispose(); }
-        _main.Post(() =>
-        {
-            _captureRunning = false;
-            if (_disposed) return;
-            if (failure is not null)
-            {
-                Log.Error("capture_text.failed", failure);
-                UserFeedback.Error(_main.Handle, failure is InvalidOperationException
-                    ? failure.Message
-                    : "Could not read the text in that area. Please retry.");
-            }
-            else UserFeedback.Info(_main.Handle, lines == 0
-                ? "No text found in that area."
-                : $"Copied {lines} line{(lines == 1 ? "" : "s")} of text.");
-        });
-    }
-
-    private async Task FinishCapture(DecodedImage pixels, string folder, bool autoCopy, ImageFormat format, string? app)
-    {
-        ScreenshotHistoryItem? item = null;
-        Exception? failure = null;
-        Exception? copyFailure = null;
-        try
-        {
-            item = await MediaWorker.Run(() =>
-            {
-                var saved = CaptureStore.Save(pixels, folder, format, app);
-                if (autoCopy)
-                {
-                    try { ClipboardImage.Copy(pixels, saved.FilePath); }
-                    catch (Exception exception) { copyFailure = exception; }
-                }
-                return saved;
-            });
-        }
-        catch (Exception exception) { failure = exception; }
-        finally { pixels.Dispose(); }
-        _main.Post(() =>
-        {
-            _captureRunning = false;
-            if (_disposed) return;
-            if (failure is not null)
-            {
-                Log.Error("capture.failed", failure);
-                UserFeedback.Error(_main.Handle, "Could not save the capture. Check the save folder and available disk space.");
-                return;
-            }
-            try { _pipeline.Land(item!); }
-            catch (Exception exception)
-            {
-                Log.Error("capture.preview_failed", exception);
-                UserFeedback.Error(_main.Handle, "The screenshot was saved, but its preview could not be opened.");
-            }
-            if (copyFailure is not null)
-            {
-                Log.Error("clipboard.copy", copyFailure);
-                UserFeedback.Error(_main.Handle, "The screenshot was saved, but copying failed. Please use Copy to retry.");
-            }
-        });
-    }
-
     private void Exit()
     {
-        if (_captureRunning)
+        if (_captures.Running)
         {
             UserFeedback.Error(_main.Handle, "Please wait for the capture to finish before exiting.");
             return;
@@ -474,11 +231,16 @@ public sealed class App : IDisposable
 
     private void FinishExit()
     {
+        SaveState();
+        Log.Info("app.exit");
+        Functions.PostQuitMessage(0);
+    }
+
+    private void SaveState()
+    {
         _storage.SaveHistory(_history);
         _storage.SaveSettings(_settings);
         _storage.SaveTextIndex(_texts);
-        Log.Info("app.exit");
-        Functions.PostQuitMessage(0);
     }
 
     /// <summary>Re-registers the global shortcuts, and tells the shell which ones another app owns
@@ -494,124 +256,32 @@ public sealed class App : IDisposable
         else ApplyHotkeys();
     }
 
-    /// <summary>The save folder may have moved, so the watcher follows it.</summary>
-    private string? _watchedFolder;
-
     private void OnSettingsChanged()
     {
         _main.SweepExpired();
-        ReadNewText();
-        if (string.Equals(_watchedFolder, _settings.ScreenshotFolder, StringComparison.OrdinalIgnoreCase)) return;
-        WatchSaveFolder();
-        SyncHistory();
+        _sync.SettingsChanged();
     }
 
     /// <summary>Open editors follow the shell's theme rather than the one they were opened with.</summary>
     private void RethemeEditors() => _pipeline.RethemeEditors();
 
-    private void WatchSaveFolder()
-    {
-        _watcher?.Dispose();
-        _watchedFolder = _settings.ScreenshotFolder;
-        _watcher = new FolderWatcher(_settings.ScreenshotFolder, SyncHistory);
-    }
-
-    private readonly HistorySync _sync = new();
-
-    /// <summary>Reconciles the history with the save folder. The watcher fires on a background thread,
-    /// so the work is posted to the UI thread rather than mutating the list under a frame drawing it.</summary>
-    private void SyncHistory()
-    {
-        _main.Post(() =>
-        {
-            if (_disposed || !_sync.TryBegin()) return;
-            _ = ScanHistory(_settings.ScreenshotFolder, _history.Select(item => item.FilePath).ToArray(), _sync.Versions());
-        });
-    }
-
-    private async Task ScanHistory(string folder, string[] known, Dictionary<string, FileVersion> versions)
-    {
-        HistoryScan? scan = null;
-        try { scan = await Task.Run(() => HistoryScanner.Scan(folder, known, versions)); }
-        catch (Exception exception) { Log.Error("history.scan_failed", exception); }
-        _main.Post(() =>
-        {
-            if (_disposed) return;
-            var stale = !string.Equals(folder, _settings.ScreenshotFolder, StringComparison.OrdinalIgnoreCase);
-            var result = _sync.Complete(_history, scan, stale, File.Exists, FileVersion.Read);
-            foreach (var path in result.Removed)
-            {
-                _main.ForgetMissingCapture(path);
-                _pipeline.ForgetCapture(path);
-            }
-            foreach (var (item, version) in result.Refreshed)
-            {
-                _main.DropCacheIfStale(item.FilePath, version);
-                _pipeline.RefreshExistingPreview(item);
-            }
-            if (result.Changed)
-            {
-                _main.SweepDecoded();
-                _storage.SaveHistory(_history);
-                _main.Invalidate();
-            }
-            _main.SweepExpired();
-            ReadNewText();
-            if (result.ScanAgain) SyncHistory();
-        });
-    }
-
-    /// <summary>Forgets the text of captures that are gone - with reading off too, or it would outlive
-    /// the image - then queues every capture whose text is unread or out of date, newest first.</summary>
-    private void ReadNewText()
-    {
-        if (_texts.Retain(_history.Select(item => item.FilePath))) _storage.SaveTextIndex(_texts);
-        if (!_settings.FindTextInCaptures) return;
-        foreach (var item in _history)
-        {
-            try
-            {
-                if (!_texts.IsCurrent(item.FilePath, FileVersion.Read(item.FilePath), _settings.OcrLanguage)) _indexer.Enqueue(item.FilePath);
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
-        }
-    }
-
-    /// <summary>Saved at most every few seconds while a backlog is read, and at exit.</summary>
-    private DateTime _textsSaved;
-
-    /// <summary>Stores a finished read, unless settings changed or the capture was deleted meanwhile:
-    /// a late read would bring back text the delete removed.</summary>
-    private void Indexed(string path, FileVersion version, string? language, string text)
-    {
-        if (_disposed || !_settings.FindTextInCaptures || language != _settings.OcrLanguage
-            || !_history.Any(item => string.Equals(item.FilePath, path, StringComparison.OrdinalIgnoreCase))) return;
-        _texts.Set(path, version, language, text);
-        if (text.Length > 0) _main.Invalidate();
-        if (DateTime.UtcNow - _textsSaved < TimeSpan.FromSeconds(10)) return;
-        _textsSaved = DateTime.UtcNow;
-        _storage.SaveTextIndex(_texts);
-    }
-
     public void Dispose()
     {
-        _disposed = true;
         // Detached first, so a late message cannot reach disposed hotkeys or a dead tray icon.
-        _main.CaptureRequested -= Capture;
-        _main.CaptureTextRequested -= CaptureText;
-        _main.PasteRequested -= Paste;
+        _main.CaptureRequested -= _captures.Capture;
+        _main.CaptureTextRequested -= _captures.CaptureText;
+        _main.PasteRequested -= _captures.Paste;
         _main.CaptureDeleted -= _pipeline.ForgetCapture;
-        _main.TimedCaptureRequested -= TimedCapture;
+        _main.TimedCaptureRequested -= _captures.TimedCapture;
         _main.HotkeysChanged -= ApplyHotkeys;
         _main.RecordingChanged -= SuspendHotkeys;
         _main.SettingsChanged -= OnSettingsChanged;
         _main.ThemeChanged -= RethemeEditors;
 
-        _countdown?.Cancel();
+        _captures.Dispose();
         _pipeline.Dispose();
 
-        _watcher?.Dispose();
-        _indexer.Dispose();
+        _sync.Dispose();
         _hotkeys.Dispose();
         UserFeedback.Tray = null;
         _tray.Dispose();

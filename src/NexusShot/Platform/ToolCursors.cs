@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using NexusShot.Core;
+using static NexusShot.Platform.SystemInterop;
 
 namespace NexusShot.Platform;
 
@@ -83,7 +84,7 @@ public static partial class ToolCursors
         if (Circles.Count >= MaxCircles)
         {
             var oldest = Circles.Keys.First();
-            if (Circles.Remove(oldest, out var oldHandle)) DestroyIcon(oldHandle);
+            if (Circles.Remove(oldest, out var oldHandle)) WindowInterop.DestroyIcon(oldHandle);
         }
         Circles[key] = cursor;
         return cursor;
@@ -228,21 +229,11 @@ public static partial class ToolCursors
         public IntPtr hbmColor;
     }
 
-    [LibraryImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool DestroyIcon(IntPtr icon);
-
     [LibraryImport("user32.dll", EntryPoint = "LoadCursorW")]
     private static partial IntPtr LoadCursorW(IntPtr instance, nint name);
 
     [LibraryImport("user32.dll")]
     private static partial IntPtr CreateIconIndirect(ref ICONINFO info);
-
-    [LibraryImport("user32.dll")]
-    private static partial IntPtr GetDC(IntPtr window);
-
-    [LibraryImport("user32.dll")]
-    private static partial int ReleaseDC(IntPtr window, IntPtr dc);
 
     [LibraryImport("gdi32.dll")]
     private static partial IntPtr CreateDIBSection(
@@ -250,8 +241,4 @@ public static partial class ToolCursors
 
     [LibraryImport("gdi32.dll")]
     private static partial IntPtr CreateBitmap(int width, int height, uint planes, uint bits, IntPtr data);
-
-    [LibraryImport("gdi32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool DeleteObject(IntPtr obj);
 }

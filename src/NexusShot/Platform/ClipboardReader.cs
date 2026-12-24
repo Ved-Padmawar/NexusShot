@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using NexusShot.Render;
+using static NexusShot.Platform.SystemInterop;
 
 namespace NexusShot.Platform;
 
@@ -7,9 +8,7 @@ namespace NexusShot.Platform;
 /// Explorer.</summary>
 internal static partial class ClipboardReader
 {
-    private const uint CF_DIB = 8;
     private const uint CF_HDROP = 15;
-    private const uint CF_DIBV5 = 17;
     private const uint BI_BITFIELDS = 3;
     private const int BitmapInfoHeaderSize = 40;
 
@@ -76,23 +75,6 @@ internal static partial class ClipboardReader
         return file;
     }
 
-    [LibraryImport("user32.dll")]
-    private static partial IntPtr GetClipboardData(uint format);
-
-    [LibraryImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool CloseClipboard();
-
     [LibraryImport("kernel32.dll")]
     private static partial nuint GlobalSize(IntPtr memory);
-
-    [LibraryImport("kernel32.dll")]
-    private static partial IntPtr GlobalLock(IntPtr memory);
-
-    [LibraryImport("kernel32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool GlobalUnlock(IntPtr memory);
-
-    [LibraryImport("user32.dll", EntryPoint = "RegisterClipboardFormatW", StringMarshalling = StringMarshalling.Utf16)]
-    private static partial uint RegisterClipboardFormatW(string format);
 }

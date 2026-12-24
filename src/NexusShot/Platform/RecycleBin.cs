@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.Marshalling;
+using static NexusShot.Platform.SystemInterop;
 
 namespace NexusShot.Platform;
 
@@ -13,7 +14,6 @@ internal static partial class RecycleBin
     private const uint FOF_WANTNUKEWARNING = 0x4000;
     private const uint FOFX_RECYCLEONDELETE = 0x00080000;
     private const uint TSF_DELETE_RECYCLE_IF_POSSIBLE = 0x80;
-    private const uint CLSCTX_INPROC_SERVER = 1;
     private const int E_ABORT = unchecked((int)0x80004004);
 
     private static readonly Guid CLSID_FileOperation = new("3ad05575-8857-4850-9277-11b85bdb8e09");
@@ -80,10 +80,6 @@ internal static partial class RecycleBin
         public int PauseTimer() => 0;
         public int ResumeTimer() => 0;
     }
-
-    [LibraryImport("ole32.dll")]
-    private static partial int CoCreateInstance(
-        in Guid clsid, IntPtr outer, uint context, in Guid iid, out IntPtr instance);
 
     /// <summary>Only flags, DeleteItem and the run are used; the rest keep the vtable in order.</summary>
     [GeneratedComInterface(StringMarshalling = StringMarshalling.Utf16)]

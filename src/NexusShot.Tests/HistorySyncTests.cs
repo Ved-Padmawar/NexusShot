@@ -79,7 +79,8 @@ public class HistorySyncTests
         Assert.Same(known, refreshed);
         Assert.Equal(V1, version);
         Assert.Equal(640, known.Width);
-        Assert.Equal(V1, sync.Versions()["new.png"]);
+        Assert.Equal(V1, sync.VersionOf("NEW.png"));
+        Assert.Null(sync.VersionOf("unseen.png"));
     }
 
     [Fact]

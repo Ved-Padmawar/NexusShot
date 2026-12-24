@@ -74,4 +74,31 @@ public sealed class AdornerRenderTests : IDisposable
         Assert.NotEqual(Rgba.White, _screen.Pixel(300, 400));
         Assert.Equal(Rgba.White, _screen.Pixel(700, 400));
     }
+
+    [Theory]
+    [InlineData(EditorTool.Pen)]
+    [InlineData(EditorTool.Blur)]
+    [InlineData(EditorTool.Eraser)]
+    public void ASettledStrokeLooksAsItDidWhileItWasDrawn(EditorTool tool)
+    {
+        var document = NewDocument();
+        document.ColorHex = Green.ToHex();
+        Point[] path = [new(100, 400), new(300, 250), new(500, 450), new(900, 400)];
+        Stroke(document, tool == EditorTool.Eraser ? EditorTool.Pen : tool, path, thickness: 24);
+        if (tool == EditorTool.Eraser) Stroke(document, tool, [new Point(500, 450)], thickness: 40);
+
+        DrawOnBlack(document);
+        var drawn = Inside();
+        for (var frame = 0; frame < 3; frame++) DrawOnBlack(document);
+
+        Assert.NotEqual(0, drawn);
+        Assert.InRange(Inside(), drawn * 0.995, drawn * 1.005);
+    }
+
+    /// <summary>Black, because the effect placeholder is white.</summary>
+    private void DrawOnBlack(EditorDocument document) =>
+        _screen.Draw(Rgba.Black, target => _renderer.DrawAnnotations(target, document, null));
+
+    /// <summary>Pixels painted at all.</summary>
+    private int Inside() => _screen.CountOther(new Rect(0, 0, ImageWidth, ImageHeight), Rgba.Black);
 }

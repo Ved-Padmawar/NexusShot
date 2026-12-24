@@ -23,6 +23,15 @@ internal static partial class Program
 
         var hr = OleInitialize(IntPtr.Zero);
         if (hr != 0 && hr != 1) throw new InvalidOperationException($"OleInitialize failed 0x{hr:X8}");
+        Platform.UiThreadWaits.Install();
+
+        // DirectN's own answer to a failed message is a dialog and a quit that can leave the process
+        // running with no window, tray icon or hotkeys. One failed message is logged and passed over.
+        Application.ShowFatalErrorFunc = _ =>
+        {
+            foreach (var error in Application.GetErrors(clear: true)) LogCrash(error);
+            return false;
+        };
         try
         {
             if (args.Length == 2 && args[0] == "--preview-test")

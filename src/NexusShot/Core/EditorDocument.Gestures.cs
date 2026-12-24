@@ -340,6 +340,7 @@ public sealed partial class EditorDocument
                 var first = mask.Points.Count > 0 && mask.Points[^1] == path[0] ? 1 : 0;
                 for (var i = first; i < path.Count; i++) mask.Points.Add(path[i]);
             }
+            stroke.InvalidateGeometry();
             changed = true;
         }
 

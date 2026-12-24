@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using NexusShot.Core;
 using NexusShot.Platform;
 using NexusShot.Render;
+using static NexusShot.Platform.WindowConstants;
 
 namespace NexusShot.Views;
 
@@ -14,10 +15,6 @@ namespace NexusShot.Views;
 /// </summary>
 public abstract partial class CaptionWindow : D2DRenderWindow
 {
-    /// <summary>Set at creation rather than afterwards: a style changed on a live window costs a second
-    /// frame recalculation, and the window redraws through each.</summary>
-    private const uint WS_EX_DLGMODALFRAME = 0x00000001;
-
     protected CaptionWindow(string title, string? className = null)
         : base(title, extendedStyle: (WINDOW_EX_STYLE)WS_EX_DLGMODALFRAME, className: className) { }
 
@@ -352,16 +349,6 @@ public abstract partial class CaptionWindow : D2DRenderWindow
         return new LRESULT { Value = HTCLIENT };
     }
 
-    private const uint WM_ERASEBKGND = 0x0014;
-    private const uint WM_TIMER = 0x0113;
-    private const uint WM_ACTIVATE = 0x0006;
-    private const uint WM_NCCALCSIZE = 0x0083;
-    private const uint WM_NCHITTEST = 0x0084;
-    private const uint WM_DPICHANGED = 0x02E0;
-    private const uint WM_SYSCOMMAND = 0x0112;
-    private const uint WM_CLOSE = 0x0010;
-
-    private const int HTCLIENT = 1;
     private const int HTCAPTION = 2;
     private const int HTLEFT = 10;
     private const int HTRIGHT = 11;
@@ -378,11 +365,6 @@ public abstract partial class CaptionWindow : D2DRenderWindow
     private const int SC_MINIMIZE = 0xF020;
     private const int SC_MAXIMIZE = 0xF030;
     private const int SC_RESTORE = 0xF120;
-
-    private const uint SWP_NOSIZE = 0x0001;
-    private const uint SWP_NOMOVE = 0x0002;
-    private const uint SWP_NOZORDER = 0x0004;
-    private const uint SWP_FRAMECHANGED = 0x0020;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NCCALCSIZE_PARAMS

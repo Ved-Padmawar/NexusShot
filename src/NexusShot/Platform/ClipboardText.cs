@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using static NexusShot.Platform.SystemInterop;
 
 namespace NexusShot.Platform;
 
@@ -6,8 +7,6 @@ namespace NexusShot.Platform;
 /// text.</summary>
 internal static partial class ClipboardText
 {
-    private const uint CF_UNICODETEXT = 13;
-
     /// <summary>Throws when the clipboard could not be written.</summary>
     public static void Copy(string text)
     {
@@ -47,25 +46,7 @@ internal static partial class ClipboardText
         }
     }
 
-    [LibraryImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool OpenClipboard(IntPtr owner);
-
-    [LibraryImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool CloseClipboard();
-
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool IsClipboardFormatAvailable(uint format);
-
-    [LibraryImport("user32.dll")]
-    private static partial IntPtr GetClipboardData(uint format);
-
-    [LibraryImport("kernel32.dll")]
-    private static partial IntPtr GlobalLock(IntPtr memory);
-
-    [LibraryImport("kernel32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool GlobalUnlock(IntPtr memory);
 }

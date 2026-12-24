@@ -67,7 +67,7 @@ public static partial class SingleInstance
             _ => (bool?)null,
         };
         if (accepted is null && WM_SHOW_EXISTING != 0)
-            PostMessageW(HWND_BROADCAST, WM_SHOW_EXISTING, IntPtr.Zero, IntPtr.Zero);
+            WindowInterop.PostMessageW(HWND_BROADCAST, WM_SHOW_EXISTING, IntPtr.Zero, IntPtr.Zero);
 
         return accepted == false ? ClaimResult.Refused : ClaimResult.Handed;
     }
@@ -89,7 +89,7 @@ public static partial class SingleInstance
         if (window == IntPtr.Zero) return false;
 
         // Pass on our foreground right, or the editor opens behind Explorer.
-        GetWindowThreadProcessId(window, out var process);
+        WindowInterop.GetWindowThreadProcessId(window, out var process);
         AllowSetForegroundWindow(process);
 
         fixed (char* characters = text)
@@ -141,19 +141,12 @@ public static partial class SingleInstance
     [LibraryImport("user32.dll", EntryPoint = "RegisterWindowMessageW", StringMarshalling = StringMarshalling.Utf16)]
     private static partial uint RegisterWindowMessageW(string message);
 
-    [LibraryImport("user32.dll", EntryPoint = "PostMessageW")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool PostMessageW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
-
     [LibraryImport("user32.dll", EntryPoint = "SendMessageTimeoutW")]
     private static partial IntPtr SendMessageTimeoutW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam,
         uint flags, uint timeoutMs, out IntPtr result);
 
     [LibraryImport("user32.dll", EntryPoint = "FindWindowW", StringMarshalling = StringMarshalling.Utf16)]
     private static partial IntPtr FindWindowW(string? className, string title);
-
-    [LibraryImport("user32.dll")]
-    private static partial uint GetWindowThreadProcessId(IntPtr window, out uint process);
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

@@ -1,6 +1,7 @@
 ﻿using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.Marshalling;
 using NexusShot.Core;
+using static NexusShot.Platform.SystemInterop;
 
 namespace NexusShot.Platform;
 
@@ -20,15 +21,12 @@ public static partial class FileDrag
     private const uint DROPEFFECT_NONE = 0;
     private const uint DROPEFFECT_COPY = 1;
     private const uint DROPEFFECT_LINK = 4;
-    private const uint CLSCTX_INPROC_SERVER = 1;
     private const int S_OK = 0;
     private const int DRAGDROP_S_DROP = 0x00040100;
     private const int DRAGDROP_S_CANCEL = 0x00040101;
     private const int DRAGDROP_S_USEDEFAULTCURSORS = 0x00040102;
 
-    private const short CF_UNICODETEXT = 13;
     private const uint TYMED_HGLOBAL = 1;
-    private const uint GMEM_MOVEABLE = 0x0002;
 
     private static readonly Guid IID_IShellItem = new("43826d1e-e718-42ee-bc55-a1e261c37bfe");
     private static readonly Guid IID_IDataObject = new("0000010e-0000-0000-C000-000000000046");
@@ -92,7 +90,7 @@ public static partial class FileDrag
         var target = ComInterfaceMarshaller<IDataObject>.ConvertToManaged((void*)data);
         var format = new FORMATETC
         {
-            cfFormat = CF_UNICODETEXT,
+            cfFormat = (short)CF_UNICODETEXT,
             dwAspect = 1,          // DVASPECT_CONTENT
             lindex = -1,
             tymed = TYMED_HGLOBAL,
@@ -249,28 +247,7 @@ public static partial class FileDrag
     internal struct POINT { public int x, y; }
 
     [LibraryImport("ole32.dll")]
-    private static partial int CoCreateInstance(
-        in Guid clsid, IntPtr outer, uint context, in Guid iid, out IntPtr instance);
-
-    [LibraryImport("gdi32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool DeleteObject(IntPtr handle);
-
-    [LibraryImport("ole32.dll")]
     private static partial int DoDragDrop(IntPtr data, IntPtr source, uint allowed, out uint effect);
-
-    [LibraryImport("kernel32.dll")]
-    private static partial IntPtr GlobalAlloc(uint flags, nuint bytes);
-
-    [LibraryImport("kernel32.dll")]
-    private static partial IntPtr GlobalLock(IntPtr memory);
-
-    [LibraryImport("kernel32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool GlobalUnlock(IntPtr memory);
-
-    [LibraryImport("kernel32.dll")]
-    private static partial IntPtr GlobalFree(IntPtr memory);
 }
 
 /// <summary>The picture that follows the cursor during a drag. The shell takes ownership of the
@@ -282,9 +259,9 @@ public sealed partial record DragImage(IntPtr Bitmap, int Width, int Height, int
     public static unsafe DragImage? FromPixels(
         ReadOnlySpan<byte> pixels, int width, int height, int hotspotX, int hotspotY)
     {
-        var header = new BITMAPINFOHEADER
+        var header = new SystemInterop.BITMAPINFOHEADER
         {
-            biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
+            biSize = (uint)Marshal.SizeOf<SystemInterop.BITMAPINFOHEADER>(),
             biWidth = width,
             biHeight = -height,          // top-down, matching the decoder
             biPlanes = 1,
@@ -299,20 +276,4 @@ public sealed partial record DragImage(IntPtr Bitmap, int Width, int Height, int
         pixels[..length].CopyTo(new Span<byte>((void*)bits, length));
         return new DragImage(bitmap, width, height, hotspotX, hotspotY);
     }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct BITMAPINFOHEADER
-    {
-        public uint biSize;
-        public int biWidth, biHeight;
-        public ushort biPlanes, biBitCount;
-        public uint biCompression, biSizeImage;
-        public int biXPelsPerMeter, biYPelsPerMeter;
-        public uint biClrUsed, biClrImportant;
-    }
-
-    [LibraryImport("gdi32.dll")]
-    private static partial IntPtr CreateDIBSection(
-        IntPtr dc, ref BITMAPINFOHEADER header, uint usage, out IntPtr bits,
-        IntPtr section, uint offset);
 }

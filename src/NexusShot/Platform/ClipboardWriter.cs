@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using static NexusShot.Platform.SystemInterop;
 
 namespace NexusShot.Platform;
 
@@ -8,7 +9,6 @@ namespace NexusShot.Platform;
 /// </summary>
 internal static partial class ClipboardWriter
 {
-    private const uint GMEM_MOVEABLE = 0x0002;
     private const int OpenAttempts = 5;
     private const int OpenRetryDelayMs = 15;
 
@@ -100,29 +100,8 @@ internal static partial class ClipboardWriter
 
     [LibraryImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool OpenClipboard(IntPtr owner);
-
-    [LibraryImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool CloseClipboard();
-
-    [LibraryImport("user32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool EmptyClipboard();
 
     [LibraryImport("user32.dll", SetLastError = true)]
     private static partial IntPtr SetClipboardData(uint format, IntPtr data);
-
-    [LibraryImport("kernel32.dll", SetLastError = true)]
-    private static partial IntPtr GlobalAlloc(uint flags, nuint bytes);
-
-    [LibraryImport("kernel32.dll", SetLastError = true)]
-    private static partial IntPtr GlobalLock(IntPtr memory);
-
-    [LibraryImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool GlobalUnlock(IntPtr memory);
-
-    [LibraryImport("kernel32.dll", SetLastError = true)]
-    private static partial IntPtr GlobalFree(IntPtr memory);
 }

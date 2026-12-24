@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using NexusShot.Platform;
+using static NexusShot.Platform.WindowConstants;
 
 namespace NexusShot.Views;
 
@@ -34,8 +35,6 @@ internal static partial class ModalLoop
         // WM_QUIT ignores the filter (a tray Exit): re-post it for the main loop. -1 is an error, not a quit.
         if (result == 0) PostQuitMessage(0);
     }
-
-    private const uint WM_KEYDOWN = 0x0100;
 
     [LibraryImport("user32.dll", EntryPoint = "GetMessageW", SetLastError = true)]
     private static partial int GetMessageW(out MSG message, IntPtr window, uint min, uint max);

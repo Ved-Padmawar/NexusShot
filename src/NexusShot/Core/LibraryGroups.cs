@@ -7,7 +7,7 @@ public enum LibraryPeriod { All, Today, Week, Month }
 /// once it has been; <paramref name="FavoritesOnly"/> and <paramref name="Period"/> narrow further.</summary>
 public sealed record LibraryFilter(string Query = "", bool FavoritesOnly = false, LibraryPeriod Period = LibraryPeriod.All)
 {
-    public bool Shows(ScreenshotHistoryItem item, DateTime now, Func<string, string?>? textOf = null)
+    public bool Shows(ScreenshotHistoryItem item, DateTime now, Func<string, bool>? textMatches = null)
     {
         if (FavoritesOnly && !item.Favorite) return false;
         var days = (now.Date - item.CapturedAt.LocalDateTime.Date).TotalDays;
@@ -20,7 +20,7 @@ public sealed record LibraryFilter(string Query = "", bool FavoritesOnly = false
         };
         return inPeriod && (Query.Length == 0
             || item.FileName.Contains(Query, StringComparison.OrdinalIgnoreCase)
-            || textOf?.Invoke(item.FilePath)?.Contains(Query, StringComparison.OrdinalIgnoreCase) == true);
+            || textMatches?.Invoke(item.FilePath) == true);
     }
 }
 
@@ -35,7 +35,7 @@ public static class LibraryGroups
     /// <summary>Today, Yesterday, This week, then one group per month. The week is the last seven
     /// days rather than the calendar week, so "This week" never means one day on a Monday.</summary>
     public static List<Group> Build(IReadOnlyList<ScreenshotHistoryItem> history, LibraryFilter filter, DateTime now,
-        Func<string, string?>? textOf = null)
+        Func<string, bool>? textMatches = null)
     {
         var groups = new List<Group>();
         List<ScreenshotHistoryItem>? current = null;
@@ -43,7 +43,7 @@ public static class LibraryGroups
 
         foreach (var item in history)
         {
-            if (!filter.Shows(item, now, textOf)) continue;
+            if (!filter.Shows(item, now, textMatches)) continue;
 
             var itemTitle = Title(item.CapturedAt.LocalDateTime, now);
             if (itemTitle != title)

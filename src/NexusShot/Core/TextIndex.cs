@@ -28,6 +28,23 @@ public sealed class TextIndex
 
     public string? TextOf(string path) => _entries.TryGetValue(path, out var entry) ? entry.Text : null;
 
+    /// <summary>The captures already checked against <see cref="_query"/>. The Library asks about every
+    /// capture every frame, and searching all their text took several frames' time.</summary>
+    private readonly Dictionary<string, bool> _matches = new(StringComparer.OrdinalIgnoreCase);
+    private string _query = "";
+
+    /// <summary>Whether the text read out of a capture contains <paramref name="query"/>.</summary>
+    public bool Matches(string path, string query)
+    {
+        if (query != _query)
+        {
+            _matches.Clear();
+            _query = query;
+        }
+        if (_matches.TryGetValue(path, out var known)) return known;
+        return _matches[path] = TextOf(path)?.Contains(query, StringComparison.OrdinalIgnoreCase) == true;
+    }
+
     public bool IsCurrent(string path, FileVersion version, string? language) =>
         _entries.TryGetValue(path, out var entry) && entry.Version == version
         && string.Equals(entry.Language, language ?? "", StringComparison.OrdinalIgnoreCase);
@@ -37,6 +54,7 @@ public sealed class TextIndex
     public void Set(string path, FileVersion version, string? language, string text)
     {
         _entries[path] = new Entry(version, language ?? "", text);
+        _matches.Remove(path);
         Generation++;
     }
 
@@ -45,7 +63,11 @@ public sealed class TextIndex
     {
         var live = paths.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var gone = _entries.Keys.Where(path => !live.Contains(path)).ToList();
-        foreach (var path in gone) _entries.Remove(path);
+        foreach (var path in gone)
+        {
+            _entries.Remove(path);
+            _matches.Remove(path);
+        }
         return gone.Count > 0;
     }
 }

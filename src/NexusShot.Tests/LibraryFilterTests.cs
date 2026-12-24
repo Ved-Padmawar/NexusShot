@@ -20,12 +20,13 @@ public class LibraryFilterTests
     {
         var invoice = Item("a.png", 0);
         var chat = Item("b.png", 0);
-        var texts = new Dictionary<string, string> { [invoice.FilePath] = "Invoice total 42.00" };
+        var texts = new TextIndex();
+        texts.Set(invoice.FilePath, default, null, "Invoice total 42.00");
 
         var filter = new LibraryFilter("TOTAL");
 
-        Assert.True(filter.Shows(invoice, Now, path => texts.GetValueOrDefault(path)));
-        Assert.False(filter.Shows(chat, Now, path => texts.GetValueOrDefault(path)));
+        Assert.True(filter.Shows(invoice, Now, path => texts.Matches(path, filter.Query)));
+        Assert.False(filter.Shows(chat, Now, path => texts.Matches(path, filter.Query)));
         Assert.True(new LibraryFilter("b.PNG").Shows(chat, Now));
     }
 
@@ -85,6 +86,23 @@ public class LibraryFilterTests
         Assert.False(index.Retain([]));
         Assert.Null(index.TextOf(@"C:\shots\a.png"));
         Assert.Equal(generation, index.Generation);
+    }
+
+    [Fact]
+    public void AMatchFollowsTheQueryAndTheTextItWasFoundIn()
+    {
+        const string path = @"C:\shots\a.png";
+        var index = new TextIndex();
+        index.Set(path, default, null, "Invoice total");
+
+        Assert.True(index.Matches(path, "invoice"));
+        Assert.False(index.Matches(path, "receipt"));
+
+        index.Set(path, default, null, "Receipt");
+        Assert.True(index.Matches(path, "receipt"));
+
+        index.Retain([]);
+        Assert.False(index.Matches(path, "receipt"));
     }
 
     [Theory]

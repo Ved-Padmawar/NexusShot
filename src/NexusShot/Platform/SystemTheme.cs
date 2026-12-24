@@ -13,7 +13,6 @@ public static partial class SystemTheme
 {
     public const uint WM_SETTINGCHANGE = 0x001A;
 
-    private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
 
     private const string PersonalizeKey =
         @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -86,11 +85,6 @@ public static partial class SystemTheme
     {
         if (window == IntPtr.Zero) return;
 
-        var value = theme.IsDark ? 1 : 0;
-        DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, ref value, sizeof(int));
+        WindowInterop.SetDwmAttribute(window, WindowInterop.DWMWA_USE_IMMERSIVE_DARK_MODE, theme.IsDark ? 1 : 0);
     }
-
-    [LibraryImport("dwmapi.dll")]
-    private static partial int DwmSetWindowAttribute(
-        IntPtr window, int attribute, ref int value, int size);
 }

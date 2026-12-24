@@ -14,7 +14,7 @@ internal static partial class ForegroundApp
     public static unsafe string? Name()
     {
         var window = WindowInterop.GetForegroundWindow();
-        if (window == IntPtr.Zero || GetWindowThreadProcessId(window, out var id) == 0 || id == Environment.ProcessId)
+        if (window == IntPtr.Zero || WindowInterop.GetWindowThreadProcessId(window, out var id) == 0 || id == Environment.ProcessId)
             return null;
 
         // Limited information is granted even for an elevated process, where opening it fully is not.
@@ -32,9 +32,6 @@ internal static partial class ForegroundApp
         catch (FileNotFoundException) { return null; }
         finally { CloseHandle(process); }
     }
-
-    [LibraryImport("user32.dll")]
-    private static partial uint GetWindowThreadProcessId(IntPtr window, out uint process);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial IntPtr OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint id);
