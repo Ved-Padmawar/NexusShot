@@ -74,9 +74,11 @@ public sealed partial class MainWindow : CaptionWindow
     ///
     /// The dispatcher needs the window's handle, which only exists once the window has been created,
     /// so it is built on first use rather than in OnCreated - callers post during startup, before
-    /// the message loop has run and raised that event.
+    /// the message loop has run and raised that event. Two threads can race to be first; a second
+    /// dispatcher would lose whatever was queued on it.
     /// </summary>
-    public void Post(Action work) => (_dispatch ??= new UiThreadDispatch(Handle)).Post(work);
+    public void Post(Action work) =>
+        LazyInitializer.EnsureInitialized(ref _dispatch, () => new UiThreadDispatch(Handle)).Post(work);
 
     private UiThreadDispatch? _dispatch;
 
@@ -114,7 +116,6 @@ public sealed partial class MainWindow : CaptionWindow
         // Alt+Tab and the taskbar get the icon; the header carries the brand.
         AppIcon.ApplyLargeOnly(Handle);
         FileDrop.Accept(Handle);
-        _clock = new FrameClock(Handle);
         _touchpad = TouchpadPan.Create(Handle, Pan, moving =>
         {
             _panning = moving;
@@ -127,7 +128,6 @@ public sealed partial class MainWindow : CaptionWindow
     private TouchpadPan? _touchpad;
     private bool _panning;
 
-    private FrameClock? _clock;
     private long _clockStamp;
 
     /// <summary>The open settings sheet takes it instead of the grid.</summary>
@@ -154,27 +154,22 @@ public sealed partial class MainWindow : CaptionWindow
         StartClock();
     }
 
-    /// <summary>Repaints only when it moved: repainting on deltas past a pinned end made the pane shake.</summary>
+    /// <summary>Repaints only when it moved: repainting on deltas past a pinned end made the pane shake.
+    /// Hover pauses on the same terms, or the ticks animating a hover would cancel it.</summary>
     private void ApplyScroll(Action change)
     {
         var before = _scroll.Position;
         change();
+        if (_scroll.Position == before) return;
         _hoverPaused = true;
-        if (_scroll.Position != before) Invalidate();
+        Invalidate();
     }
 
-    private void StartClock()
-    {
-        if (_clock is not { Running: false } clock) return;
-        _clockStamp = System.Diagnostics.Stopwatch.GetTimestamp();
-        clock.Start();
-    }
+    protected override void OnClockStarting() => _clockStamp = System.Diagnostics.Stopwatch.GetTimestamp();
 
-    /// <summary>One displayed frame: the touchpad reports its movement, a wheel glide advances, and
-    /// the clock stops once neither has anything left to do.</summary>
-    private void OnFrameTick()
+    /// <summary>The touchpad reports its movement and a wheel glide advances.</summary>
+    protected override bool OnFrameTick()
     {
-        _clock!.Acknowledge();
         _touchpad?.Update();
 
         var now = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -183,7 +178,7 @@ public sealed partial class MainWindow : CaptionWindow
         var gliding = false;
         ApplyScroll(() => gliding = _scroll.Step(elapsed));
 
-        if (!gliding && !_panning) _clock.Stop();
+        return gliding || _panning;
     }
 
     private Theme CurrentTheme => SystemTheme.Resolve(_settings.Theme, _settings.Accent);
@@ -317,7 +312,7 @@ public sealed partial class MainWindow : CaptionWindow
         layers.Commit();
 
         if (_ui.ClickedThisFrame) Invalidate();
-        Repaint(_ui.Animating ? FrameInterval
+        Repaint(_ui.Animating ? EveryFrame
             : DateTime.UtcNow < _toastUntil ? 120
             : _ui.Blinking ? (uint)Ui.CaretBlink
             : null);
@@ -427,10 +422,6 @@ public sealed partial class MainWindow : CaptionWindow
 
             case WM_MOUSEWHEEL:
                 Wheel((short)((wParam.Value.ToUInt64() >> 16) & 0xFFFF) / WHEEL_DELTA * S(60));
-                return new LRESULT { Value = 0 };
-
-            case FrameClock.Message:
-                OnFrameTick();
                 return new LRESULT { Value = 0 };
 
             case WM_TIMER when OnUpdateTimer((nuint)wParam.Value):
@@ -566,8 +557,6 @@ public sealed partial class MainWindow : CaptionWindow
     {
         _touchpad?.Dispose();
         _touchpad = null;
-        _clock?.Dispose();
-        _clock = null;
         _dispatch?.Clear();
         ReleaseVisuals();
         base.Dispose(disposing);

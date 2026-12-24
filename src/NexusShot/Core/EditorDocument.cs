@@ -33,7 +33,9 @@ public sealed partial class EditorDocument
     // document) so cancellation restores redo and the oldest entry at the history limit too.
     private (DocumentSnapshot[] Undo, DocumentSnapshot[] Redo, long Revision)? _creationHistory;
     private bool _adjusting;
-    private readonly Dictionary<Annotation, EraserMask> _activeEraserMasks = [];
+
+    /// <summary>The strokes this eraser drag is over now, each with its last mask still growing.</summary>
+    private readonly HashSet<Annotation> _erasing = [];
 
     public IReadOnlyList<Annotation> Annotations => _annotations;
 

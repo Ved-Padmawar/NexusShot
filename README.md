@@ -51,7 +51,7 @@ highlight, blur, pixelate, redact, spotlight, and crop. **Find sensitive text** 
 and phone numbers, IP addresses and keys with solid blocks. Annotations stay selectable and editable after they
 are drawn: boxes have eight resize grips, lines and arrows have endpoint grips, and text is edited
 in place, wrapping inside its box, with bold, italic and underline on any part of it. Crop is a handle-draggable frame applied on `Enter` and discarded
-with `Esc`. Blur and pixelate run on the GPU. Shapes can be outlined, tinted or filled, and lines and outlines
+with `Esc`. Blur runs on the GPU, and pixelate takes its colours from around the stroke, never from what it hides. Shapes can be outlined, tinted or filled, and lines and outlines
 dashed; duplicate, nudge and reorder a selection. The colour picker works in HEX, RGB, HSL or HSB,
 with opacity, an eyedropper, and recent and saved colours. Zoom with `Ctrl`+wheel; pan with the middle
 button or `Space`+drag. Save keeps the edits and their undo, so a save can be undone. Closing with
@@ -156,7 +156,7 @@ src/NexusShot/
               Ui, Dropdown        immediate-mode widgets
               ColorPicker         HEX / RGB / HSL / HSB picker with eyedropper
               CompositionLayers   the Library's DirectComposition layers
-              PixelEffectSource   blur and pixelate as GPU effects
+              PixelEffectSource   blur and pixelate as brushes
   Views/      Windows and their message handling
               MainWindow       the Library: day-grouped grid, settings
               EditorWindow     canvas + EditorChrome (toolbar, footer)
@@ -193,7 +193,7 @@ problems turned out to be the same problem:
 | | WinUI 3 | Win32 + Direct2D |
 | --- | --- | --- |
 | **Erasing** | A XAML `Polyline` cannot have holes, so each stroke was rasterised into a bitmap and erased pixel by pixel in software. | Stroke geometry *minus* the eraser's, filled by the GPU. |
-| **Blur / pixelate** | Per-pixel C# loops on the UI thread, every frame. | `ID2D1Effect` on the GPU. |
+| **Blur / pixelate** | Per-pixel C# loops on the UI thread, every frame. | A brush made once and reused; blur is an `ID2D1Effect` on the GPU. |
 | **Export** | A separate GDI+ flattener, kept in agreement with the screen by hand. | The same renderer, pointed at an offscreen target — they cannot drift. |
 | **Preview sharpness** | A XAML `Image` got either a soft pre-scaled thumbnail or a heavy full-size bitmap. | One full-resolution GPU bitmap, rescaled each frame. |
 | **Cursor** | Chased through `ProtectedCursor`, and lagged. | `WM_SETCURSOR`: Windows draws it. |

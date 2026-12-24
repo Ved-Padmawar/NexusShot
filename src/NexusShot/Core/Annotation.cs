@@ -49,9 +49,30 @@ public sealed class Annotation
     /// re-hashing every point per frame. Process-wide rather than per annotation: undo restores
     /// clones under the original id, so a per-annotation count could collide.
     /// </summary>
-    public long GeometryVersion { get; private set; } = NextGeometryVersion();
+    public long GeometryVersion { get; private set; }
 
-    public void InvalidateGeometry() => GeometryVersion = NextGeometryVersion();
+    /// <summary>The <see cref="GeometryVersion"/> of the last change that was not an erasure. While it
+    /// holds, <see cref="Erasures"/> has only grown at its end.</summary>
+    public long OutlineVersion { get; private set; }
+
+    /// <summary>A copy starts its own versions, so undo's never passes for the annotation it replaces.</summary>
+    public Annotation() => InvalidateGeometry();
+
+    public void InvalidateGeometry() => OutlineVersion = GeometryVersion = NextGeometryVersion();
+
+    /// <summary>Cuts an eraser segment out of the stroke, extending its last mask when
+    /// <paramref name="continues"/>, else starting a new one.</summary>
+    public void Erase(Point from, Point to, double radius, bool continues)
+    {
+        if (continues)
+        {
+            var points = Erasures[^1].Points;
+            if (points[^1] == to) return;
+            points.Add(to);
+        }
+        else Erasures.Add(new EraserMask { Radius = radius, Points = [from, to] });
+        GeometryVersion = NextGeometryVersion();
+    }
 
     private static long _geometryVersions;
 
@@ -256,6 +277,32 @@ public sealed class Annotation
         var bounds = Bounds;
         return point.X >= bounds.Left - slack && point.X <= bounds.Right + slack
             && point.Y >= bounds.Top - slack && point.Y <= bounds.Bottom + slack;
+    }
+
+    /// <summary>Whether a round brush of <paramref name="radius"/> swept from <paramref name="from"/> to
+    /// <paramref name="to"/> reaches the painted stroke, rather than only its bounding box.</summary>
+    public bool TouchesStroke(Point from, Point to, double radius)
+    {
+        if (Points.Count == 0) return false;
+        var reach = radius + PaintStrokeGeometry.Radius(StrokeThickness);
+        var bounds = Bounds;
+        if (Math.Max(from.X, to.X) + reach < bounds.Left || Math.Min(from.X, to.X) - reach > bounds.Right
+            || Math.Max(from.Y, to.Y) + reach < bounds.Top || Math.Min(from.Y, to.Y) - reach > bounds.Bottom) return false;
+
+        if (Points.Count == 1) return DistanceToSegment(Points[0], from, to) <= reach;
+        for (var i = 1; i < Points.Count; i++)
+            if (SegmentsWithin(from, to, Points[i - 1], Points[i], reach)) return true;
+        return false;
+    }
+
+    /// <summary>Segments that do not cross are nearest at one of their four ends.</summary>
+    private static bool SegmentsWithin(Point a, Point b, Point c, Point d, double reach)
+    {
+        static double Side(Point p, Point q, Point r) => (q.X - p.X) * (r.Y - p.Y) - (q.Y - p.Y) * (r.X - p.X);
+
+        return DistanceToSegment(a, c, d) <= reach || DistanceToSegment(b, c, d) <= reach
+            || DistanceToSegment(c, a, b) <= reach || DistanceToSegment(d, a, b) <= reach
+            || (Side(a, b, c) * Side(a, b, d) < 0 && Side(c, d, a) * Side(c, d, b) < 0);
     }
 
     private bool InShape(Rect box, Point point)

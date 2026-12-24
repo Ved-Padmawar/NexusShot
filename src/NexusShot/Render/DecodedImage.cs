@@ -16,14 +16,18 @@ public sealed class DecodedImage : IDisposable
 {
     private IntPtr _buffer;
 
+    /// <summary>Frees an adopted buffer; null for one this class allocated.</summary>
+    private readonly Action? _release;
+
     public int Width { get; }
     public int Height { get; }
     public int Stride => Width * 4;
     public int ByteLength => Stride * Height;
 
-    private DecodedImage(IntPtr buffer, int width, int height)
+    private DecodedImage(IntPtr buffer, int width, int height, Action? release = null)
     {
         _buffer = buffer;
+        _release = release;
         Width = width;
         Height = height;
     }
@@ -39,6 +43,11 @@ public sealed class DecodedImage : IDisposable
             throw new ArgumentOutOfRangeException(nameof(width), "The pixel buffer exceeds the supported size.");
         return new DecodedImage(Marshal.AllocHGlobal((nint)length), width, height);
     }
+
+    /// <summary>Takes over a buffer someone else allocated, so a desktop's worth of pixels is not copied
+    /// to change owner. <paramref name="release"/> frees it, from any thread.</summary>
+    public static DecodedImage Adopt(IntPtr buffer, int width, int height, Action release) =>
+        new(buffer, width, height, release);
 
     /// <summary>Copies existing pixels in. For callers that already hold a buffer they do not own.</summary>
     public static DecodedImage CopyFrom(ReadOnlySpan<byte> pixels, int width, int height)
@@ -119,7 +128,11 @@ public sealed class DecodedImage : IDisposable
     public void Dispose()
     {
         var buffer = Interlocked.Exchange(ref _buffer, IntPtr.Zero);
-        if (buffer != IntPtr.Zero) Marshal.FreeHGlobal(buffer);
+        if (buffer != IntPtr.Zero)
+        {
+            if (_release is null) Marshal.FreeHGlobal(buffer);
+            else _release();
+        }
         GC.SuppressFinalize(this);
     }
 

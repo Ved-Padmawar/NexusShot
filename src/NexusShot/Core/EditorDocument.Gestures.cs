@@ -12,7 +12,7 @@ public sealed partial class EditorDocument
         _dragOrigin = point;
         _gestureUndoPushed = false;
         _eraserChanged = false;
-        _activeEraserMasks.Clear();
+        _erasing.Clear();
 
         // A crop session owns the pointer until it is committed or cancelled.
         if (PendingCrop is { } pendingCrop)
@@ -246,7 +246,7 @@ public sealed partial class EditorDocument
     {
         var gesture = _gesture;
         _gesture = GestureKind.None;
-        _activeEraserMasks.Clear();
+        _erasing.Clear();
         if (gesture == GestureKind.Draw && _creationHistory is { } history)
         {
             Restore(_undo.Peek());
@@ -308,66 +308,28 @@ public sealed partial class EditorDocument
             point,
             new Rect(0, 0, ImageWidth, ImageHeight));
 
+    /// <summary>Cuts the eraser's newest segment out of every stroke it reaches. A stroke it has left
+    /// ends its mask, so coming back starts another rather than erasing the gap between.</summary>
     private bool ApplyEraserSegment(Annotation eraser)
     {
         if (eraser.Points.Count == 0) return false;
         var end = eraser.Points[^1];
         var start = eraser.Points.Count > 1 ? eraser.Points[^2] : end;
-        return ApplyEraserPath([start, end], PaintStrokeGeometry.Radius(eraser.StrokeThickness));
-    }
-
-    private bool ApplyEraserPath(IReadOnlyList<Point> path, double radius)
-    {
+        var radius = PaintStrokeGeometry.Radius(eraser.StrokeThickness);
         var changed = false;
-        var hitNow = new HashSet<Annotation>();
 
-        // Indexed, not LINQ: this runs on every eraser sample, and the closures allocate per drag move.
         foreach (var stroke in _annotations)
         {
             if (stroke.Tool is not (EditorTool.Pen or EditorTool.Brush)) continue;
-
-            var bounds = stroke.Bounds;
-            if (!PathMayTouchBounds(path, bounds, radius + stroke.StrokeThickness / 2)) continue;
-            hitNow.Add(stroke);
-            if (!_activeEraserMasks.TryGetValue(stroke, out var mask))
+            if (!stroke.TouchesStroke(start, end, radius))
             {
-                mask = new EraserMask { Radius = radius, Points = [.. path] };
-                stroke.Erasures.Add(mask);
-                _activeEraserMasks.Add(stroke, mask);
+                _erasing.Remove(stroke);
+                continue;
             }
-            else
-            {
-                var first = mask.Points.Count > 0 && mask.Points[^1] == path[0] ? 1 : 0;
-                for (var i = first; i < path.Count; i++) mask.Points.Add(path[i]);
-            }
-            stroke.InvalidateGeometry();
+            stroke.Erase(start, end, radius, continues: !_erasing.Add(stroke));
             changed = true;
         }
-
-        // Strokes the eraser has left end their mask; collected first, as the dictionary cannot change mid-walk.
-        List<Annotation>? left = null;
-        foreach (var stroke in _activeEraserMasks.Keys)
-            if (!hitNow.Contains(stroke)) (left ??= []).Add(stroke);
-
-        if (left is not null)
-            foreach (var stroke in left) _activeEraserMasks.Remove(stroke);
-
         return changed;
-    }
-
-    private static bool PathMayTouchBounds(IReadOnlyList<Point> path, Rect bounds, double reach)
-    {
-        for (var i = 1; i < path.Count; i++)
-        {
-            var a = path[i - 1];
-            var b = path[i];
-            if (Math.Max(a.X, b.X) + reach >= bounds.Left
-                && Math.Min(a.X, b.X) - reach <= bounds.Right
-                && Math.Max(a.Y, b.Y) + reach >= bounds.Top
-                && Math.Min(a.Y, b.Y) - reach <= bounds.Bottom)
-                return true;
-        }
-        return false;
     }
 
     private static void AppendStrokePoint(Annotation stroke, Point point)

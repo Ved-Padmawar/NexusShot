@@ -1,3 +1,4 @@
+using System.Numerics;
 using NexusShot.Core;
 
 namespace NexusShot.Render;
@@ -31,6 +32,9 @@ public static class ImageWriter
         {
             ImageFormat.Jpeg => (Constants.GUID_ContainerFormatJpeg, Constants.GUID_WICPixelFormat24bppBGR),
             ImageFormat.Bmp => (Constants.GUID_ContainerFormatBmp, Constants.GUID_WICPixelFormat24bppBGR),
+            // Smaller and faster to encode; only a freeform capture has alpha to keep.
+            _ when IsOpaque(premultipliedBgra, width, height, stride) =>
+                (Constants.GUID_ContainerFormatPng, Constants.GUID_WICPixelFormat24bppBGR),
             _ => (Constants.GUID_ContainerFormatPng, Constants.GUID_WICPixelFormat32bppPBGRA),
         };
 
@@ -57,5 +61,22 @@ public static class ImageWriter
         frame.WriteSource(converter);
         frame.Commit();
         encoder.Commit();
+    }
+
+    /// <summary>Whether every pixel's alpha is 255.</summary>
+    internal static unsafe bool IsOpaque(IntPtr bgra, int width, int height, int stride)
+    {
+        const uint alpha = 0xFF000000;
+        var mask = new Vector<uint>(alpha);
+        for (var y = 0; y < height; y++)
+        {
+            var row = new ReadOnlySpan<uint>((byte*)bgra + (long)y * stride, width);
+            var x = 0;
+            for (; x <= row.Length - Vector<uint>.Count; x += Vector<uint>.Count)
+                if (!Vector.EqualsAll(new Vector<uint>(row[x..]) & mask, mask)) return false;
+            for (; x < row.Length; x++)
+                if ((row[x] & alpha) != alpha) return false;
+        }
+        return true;
     }
 }

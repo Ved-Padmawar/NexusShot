@@ -57,6 +57,17 @@ public sealed partial class EditorWindow : CaptionWindow
     /// <summary>A middle-button or Space drag moving the view, from the last pointer position.</summary>
     private Point? _panFrom;
 
+    /// <summary>The file's pixels, decoding while the window and its device are made: on the UI thread
+    /// the decode held the first frame back. Null once taken.</summary>
+    private Task<DecodedImage>? _decoding;
+
+    private DecodedImage TakePixels()
+    {
+        var decoding = _decoding;
+        _decoding = null;
+        return decoding is null ? ImageSurface.Decode(_files.Path) : decoding.GetAwaiter().GetResult();
+    }
+
     private string? _loadError;
 
     public EditorWindow(string path, AppSettings settings, Action settingsChanged) : base("NexusShot")
@@ -66,6 +77,7 @@ public sealed partial class EditorWindow : CaptionWindow
         _text = new TextBoxController(_document);
         _files = new EditorFiles(_document, ReadPixels);
         _files.OpenedAt(path);
+        _decoding = Task.Run(() => ImageSurface.Decode(path));
 
         // The open box lives in this window's controller, so a write has to ask rather than do it.
         _files.Committing += CommitText;
@@ -132,6 +144,10 @@ public sealed partial class EditorWindow : CaptionWindow
         _image?.Dispose();
         _resources?.Dispose();
 
+        // Closed before its first frame: nobody else frees the pixels.
+        _decoding?.ContinueWith(decoded => decoded.Result.Dispose(), TaskContinuationOptions.OnlyOnRanToCompletion);
+        _decoding = null;
+
         _text.Abandon();
         _effects = null;
         _image = null;
@@ -161,7 +177,11 @@ public sealed partial class EditorWindow : CaptionWindow
         using var context = target.AsDeviceContext();
         if (context is null) return;
 
-        try { _image = ImageSurface.Load(_files.Path, context); }
+        try
+        {
+            using var pixels = TakePixels();
+            _image = ImageSurface.Upload(pixels, context);
+        }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
             or InvalidOperationException or System.Runtime.InteropServices.ExternalException)
         {
@@ -315,7 +335,7 @@ public sealed partial class EditorWindow : CaptionWindow
         if (_ui.ClickedThisFrame) Invalidate();
 
         // Display rate while animating, a slow tick for a caret or toast, otherwise nothing.
-        Repaint(_ui.Animating ? FrameInterval
+        Repaint(_ui.Animating ? EveryFrame
             : toast is not null || _text.IsOpen ? 120
             : _ui.Blinking ? (uint)Ui.CaretBlink
             : null);

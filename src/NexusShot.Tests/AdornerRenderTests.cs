@@ -23,6 +23,9 @@ public sealed class AdornerRenderTests : IDisposable
     private int Count(Rgba color) =>
         (int)(ImageWidth * ImageHeight) - _screen.CountOther(new Rect(0, 0, ImageWidth, ImageHeight), color);
 
+    private List<Rgba> Pixels() =>
+        [.. from y in Enumerable.Range(150, 350) from x in Enumerable.Range(50, 750) select _screen.Pixel(x, y)];
+
     private void DrawAdorners(EditorDocument document) =>
         _screen.Draw(Rgba.White, target => _renderer.DrawAdorners(target, document, 1));
 
@@ -101,4 +104,59 @@ public sealed class AdornerRenderTests : IDisposable
 
     /// <summary>Pixels painted at all.</summary>
     private int Inside() => _screen.CountOther(new Rect(0, 0, ImageWidth, ImageHeight), Rgba.Black);
+
+    [Fact]
+    public void ErasingFrameByFrameLeavesWhatErasingAtOnceDoes()
+    {
+        var document = NewDocument();
+        document.ColorHex = Green.ToHex();
+        Stroke(document, EditorTool.Brush, [new Point(100, 300), new Point(400, 340), new Point(700, 300)], thickness: 60);
+        document.ActiveTool = EditorTool.Eraser;
+        document.SetStrokeThickness(24);
+
+        // Two passes, each drawn at every sample so the cached footprint is cut a segment at a time.
+        foreach (var x in new[] { 250, 500 })
+        {
+            document.BeginGesture(new Point(x, 200));
+            for (var y = 210; y <= 420; y += 15)
+            {
+                document.ContinueGesture(new Point(x + (y % 2) * 12, y));
+                DrawAnnotations(document);
+            }
+            document.EndGesture(new Point(x, 420));
+        }
+        DrawAnnotations(document);
+        var gradual = Pixels();
+
+        using var fresh = new AnnotationRenderer(_screen.Resources);
+        _screen.Draw(Rgba.White, target => fresh.DrawAnnotations(target, document, null));
+        var atOnce = Pixels();
+
+        // Curves are flattened to a quarter pixel, so an edge may shade differently but never move.
+        var worst = gradual.Zip(atOnce, (a, b) => Math.Abs(a.R - b.R)).Max();
+        Assert.True(worst < 100, $"a pixel differs by {worst}");
+        Assert.Equal(Rgba.White, _screen.Pixel(500, 315));
+    }
+
+    [Fact]
+    public void UndoingOneOfTwoErasuresAfterAnUndoRestoresItsPixels()
+    {
+        var document = NewDocument();
+        document.ColorHex = Green.ToHex();
+        Stroke(document, EditorTool.Brush, [new Point(100, 300), new Point(700, 300)], thickness: 4);
+        void Erase(double x) => Stroke(document, EditorTool.Eraser, [new Point(x, 200), new Point(x, 400)], thickness: 24);
+
+        // The undo leaves restored copies in the document, which must not pass for the ones already cached.
+        Erase(400);
+        document.Undo();
+        Erase(250);
+        DrawAnnotations(document);
+        Erase(500);
+        DrawAnnotations(document);
+        document.Undo();
+        DrawAnnotations(document);
+
+        Assert.Equal(Green, _screen.Pixel(500, 300));
+        Assert.Equal(Rgba.White, _screen.Pixel(250, 300));
+    }
 }

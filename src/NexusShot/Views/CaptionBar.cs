@@ -102,16 +102,58 @@ public abstract partial class CaptionWindow : D2DRenderWindow
     {
         if (interval == _repaint) return;
         _repaint = interval;
-        if (interval is { } ms) WindowInterop.SetTimer(Handle, RepaintTimerId, ms, IntPtr.Zero);
+        if (interval is { } ms and not EveryFrame) WindowInterop.SetTimer(Handle, RepaintTimerId, ms, IntPtr.Zero);
         else WindowInterop.KillTimer(Handle, RepaintTimerId);
+        if (interval == EveryFrame) StartClock();
+    }
+
+    /// <summary>Invalidates for a repaint that has come due. A hidden or minimised window draws no frame
+    /// that would stop asking, so it stops here; its next frame starts it again.</summary>
+    private void OnRepaintDue()
+    {
+        if (IsIconic || !WindowInterop.IsWindowVisible(Handle)) Repaint(null);
+        else Invalidate();
+    }
+
+    private FrameClock? _clock;
+
+    protected void StartClock()
+    {
+        _clock ??= new FrameClock(Handle);
+        if (_clock.Running) return;
+        OnClockStarting();
+        _clock.Start();
+    }
+
+    protected virtual void OnClockStarting() { }
+
+    /// <summary>One displayed frame, while the clock runs. True while the window has more to move; the
+    /// clock stops once it has not and nothing is animating.</summary>
+    protected virtual bool OnFrameTick() => false;
+
+    private void ReleaseClock()
+    {
+        _clock?.Dispose();
+        _clock = null;
+    }
+
+    protected override void OnDestroyed(object? sender, EventArgs e)
+    {
+        ReleaseClock();
+        base.OnDestroyed(sender, e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        ReleaseClock();
+        base.Dispose(disposing);
     }
 
     private uint? _repaint;
     private const nuint RepaintTimerId = 0x7E57;
 
-    /// <summary>Display rate for motion. Windows rounds timer periods to its tick, so this lands near
-    /// 60 Hz rather than exactly on it; the animations are time-based, so that costs smoothness only.</summary>
-    protected const uint FrameInterval = 16;
+    /// <summary>For motion: a repaint per displayed frame, from <see cref="FrameClock"/>, not a timer.</summary>
+    protected const uint EveryFrame = 0;
 
     /// <summary>Minimise, maximise/restore, close - drawn by us, in our theme, over our own pixels.</summary>
     protected void DrawCaptionButtons(Ui ui, double width)
@@ -254,7 +296,13 @@ public abstract partial class CaptionWindow : D2DRenderWindow
                 return OnNcHitTest(lParam);
 
             case WM_TIMER when (nuint)wParam.Value == RepaintTimerId:
-                Invalidate();
+                OnRepaintDue();
+                return new LRESULT { Value = 0 };
+
+            case FrameClock.Message:
+                _clock?.Acknowledge();
+                if (_repaint == EveryFrame) OnRepaintDue();
+                if (!OnFrameTick() && _repaint != EveryFrame) _clock?.Stop();
                 return new LRESULT { Value = 0 };
 
             case WM_TIMER when (nuint)wParam.Value == RevealTimerId:

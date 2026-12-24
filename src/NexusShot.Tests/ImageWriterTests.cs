@@ -101,4 +101,38 @@ public class ImageWriterTests : IDisposable
     }
 
     public void Dispose() => Directory.Delete(_directory, recursive: true);
+
+    [Theory]
+    [InlineData(255, 24)]
+    [InlineData(0, 32)]
+    public void APngKeepsAlphaOnlyWhenAPixelNeedsIt(byte lastAlpha, int bitsPerPixel)
+    {
+        using var image = DecodedImage.Allocate(37, 5);
+        image.Span.Fill(0xFF);
+        image.Span[^4..].Fill(lastAlpha);
+        var path = Path.Combine(_directory, "alpha.png");
+        ImageWriter.Write(path, image);
+
+        // The IHDR colour type, at byte 25: 2 is RGB, 6 is RGBA.
+        Assert.Equal(bitsPerPixel == 24 ? 2 : 6, File.ReadAllBytes(path)[25]);
+        using var decoded = ImageSurface.Decode(path);
+        Assert.Equal(lastAlpha, decoded.Span[^1]);
+    }
+
+    [Fact]
+    public void AnAdoptedBufferIsReleasedOnce()
+    {
+        var released = 0;
+        var buffer = System.Runtime.InteropServices.Marshal.AllocHGlobal(16);
+        var image = DecodedImage.Adopt(buffer, 2, 2, () =>
+        {
+            released++;
+            System.Runtime.InteropServices.Marshal.FreeHGlobal(buffer);
+        });
+
+        image.Dispose();
+        image.Dispose();
+
+        Assert.Equal(1, released);
+    }
 }

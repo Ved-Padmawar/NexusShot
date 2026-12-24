@@ -255,6 +255,65 @@ public class ExportRenderTests : IDisposable
         Assert.True(changed > 0, $"{tool} left the edge untouched");
     }
 
+    /// <summary>A gradient surround, with <paramref name="secret"/> only where the strokes cover.</summary>
+    private DecodedImage ExportOver(Func<int, int, byte> secret, params EditorTool[] tools)
+    {
+        using (var canvas = DecodedImage.Allocate(Size, Size))
+        {
+            for (var y = 0; y < Size; y++)
+                for (var x = 0; x < Size; x++)
+                {
+                    var hidden = x is >= 40 and < 88 && y is >= 58 and < 70;
+                    var pixel = canvas.Span.Slice((y * Size + x) * 4, 4);
+                    pixel.Fill(hidden ? secret(x, y) : (byte)(x + y));
+                    pixel[3] = 255;
+                }
+            ImageWriter.Write(_source, canvas);
+        }
+
+        var document = Blank();
+        foreach (var tool in tools)
+            if (tool == EditorTool.Redact) Draw(document, tool, new Point(38, 56), new Point(90, 72));
+            else Stroke(document, tool, [new Point(40, 64), new Point(88, 64)], thickness: 10);
+        return Export(document);
+    }
+
+    [Fact]
+    public void PixelateComesOutTheSameWhateverItHides()
+    {
+        using var text = ExportOver((x, y) => (byte)(x / 3 % 2 * 255), EditorTool.Pixelate);
+        using var blank = ExportOver((_, _) => 200, EditorTool.Pixelate);
+
+        Assert.True(text.Span.SequenceEqual(blank.Span));
+    }
+
+    [Fact]
+    public void PixelateBesideARedactionDoesNotBorrowWhatItCovers()
+    {
+        var document = Blank();
+        using (var canvas = DecodedImage.Allocate(Size, Size))
+        {
+            for (var y = 0; y < Size; y++)
+                for (var x = 0; x < Size; x++)
+                {
+                    var pixel = canvas.Span.Slice((y * Size + x) * 4, 4);
+                    pixel.Fill(255);
+                    if (y < 60) pixel[0] = pixel[1] = 0;
+                }
+            ImageWriter.Write(_source, canvas);
+        }
+        Draw(document, EditorTool.Redact, new Point(0, 0), new Point(128, 60));
+        Stroke(document, EditorTool.Pixelate, [new Point(10, 80), new Point(118, 80)], thickness: 10);
+
+        using var image = Export(document);
+
+        for (var x = 0; x < Size; x++)
+        {
+            var pixel = At(image, x, 80);
+            Assert.Equal(pixel.G, pixel.R);
+        }
+    }
+
     [Fact]
     public void ACropKeepsTheSourcePixelsItFramed()
     {

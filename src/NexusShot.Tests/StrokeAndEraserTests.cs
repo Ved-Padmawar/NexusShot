@@ -196,4 +196,26 @@ public class StrokeAndEraserTests
 
         Assert.Single(snapshot.Points);
     }
+
+    [Fact]
+    public void TheEraserLeavesAStrokeItOnlyPassesInsideTheBoxOf()
+    {
+        var document = NewDocument();
+        var pen = Stroke(document, EditorTool.Pen, [new Point(100, 100), new Point(100, 500), new Point(500, 500)]);
+
+        Stroke(document, EditorTool.Eraser, [new Point(300, 200), new Point(400, 300)], thickness: 20);
+
+        Assert.Empty(pen.Erasures);
+    }
+
+    [Fact]
+    public void AFastEraserThatCrossesAStrokeBetweenSamplesCutsIt()
+    {
+        var document = NewDocument();
+        var pen = Stroke(document, EditorTool.Pen, [new Point(100, 300), new Point(500, 300)]);
+
+        Stroke(document, EditorTool.Eraser, [new Point(300, 100), new Point(300, 500)], thickness: 10);
+
+        Assert.Single(pen.Erasures);
+    }
 }

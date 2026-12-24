@@ -3,38 +3,91 @@
 namespace NexusShot.Render;
 
 /// <summary>
-/// Blur and pixelate, rendered on the GPU.
+/// Blur and pixelate, as brushes the size of the image, so a stroke costs what a painted one does.
 ///
-/// The whole image is run through the effect once per brush size and kept as a brush, so a stroke costs
-/// what a painted one does. Running the effect per stroke re-blurred the image for each, every frame.
+/// Blur runs the whole image through the GPU effect once per brush size: running it per stroke re-blurred
+/// the image for each, every frame. Pixelate is a <see cref="Mosaic"/>, recoloured when what is hidden changes.
 /// </summary>
 public sealed class PixelEffectSource(ImageSurface image, D2DResources resources) : IPixelEffectSource, IDisposable
 {
-    /// <summary>Each holds a copy of the image in video memory, and dragging the size control asks for a
+    /// <summary>A blur holds a copy of the image in video memory, and dragging the size control asks for a
     /// new one per step.</summary>
     private const int MaxBrushes = 4;
 
-    private readonly LruCache<(EditorTool Tool, double Radius), IComObject<ID2D1BitmapBrush>> _brushes = new(MaxBrushes);
+    private readonly LruCache<double, IComObject<ID2D1BitmapBrush>> _blurs = new(MaxBrushes);
+    private readonly LruCache<double, MosaicBrush> _mosaics = new(MaxBrushes);
 
-    public IComObject<ID2D1BitmapBrush> Brush(IComObject<ID2D1DeviceContext> context, Annotation annotation)
+    /// <summary>A mosaic and its bitmap, one pixel per cell.</summary>
+    private sealed record MosaicBrush(Mosaic Mosaic, IComObject<ID2D1Bitmap> Bitmap, IComObject<ID2D1BitmapBrush> Brush) : IDisposable
     {
-        var key = (annotation.Tool, annotation.BrushRadius);
-        if (_brushes.TryGetValue(key, out var cached)) return cached;
+        public void Dispose()
+        {
+            Brush.Dispose();
+            Bitmap.Dispose();
+        }
+    }
 
-        // A context of its own: the caller's is mid-frame, with layers open on its target.
-        using var device = context.GetDevice()!;
-        using var own = device.CreateDeviceContext();
-        using var rendered = Render(own, annotation);
+    public IComObject<ID2D1BitmapBrush> Brush(
+        IComObject<ID2D1DeviceContext> context, Annotation annotation, IReadOnlyList<Annotation> all) =>
+        annotation.Tool == EditorTool.Pixelate
+            ? Pixelated(context, Mosaic.CellSize(annotation.BrushRadius), all)
+            : Blurred(context, annotation.BrushRadius);
+
+    private IComObject<ID2D1BitmapBrush> Blurred(IComObject<ID2D1DeviceContext> context, double radius)
+    {
+        if (_blurs.TryGetValue(radius, out var cached)) return cached;
+
+        using var rendered = Render(context, image.Width, image.Height, own => DrawBlurred(own, radius));
         using var bitmap = new ComObject<ID2D1Bitmap>(rendered.Object, releaseOnDispose: false);
         var brush = resources.ImageBrush(bitmap);
-        if (_brushes.Add(key, brush, out var evicted)) evicted.Dispose();
+        if (_blurs.Add(radius, brush, out var evicted)) evicted.Dispose();
         return brush;
     }
 
-    private IComObject<ID2D1Bitmap1> Render(IComObject<ID2D1DeviceContext> context, Annotation annotation)
+    private unsafe IComObject<ID2D1BitmapBrush> Pixelated(
+        IComObject<ID2D1DeviceContext> context, double cell, IReadOnlyList<Annotation> all)
     {
+        if (!_mosaics.TryGetValue(cell, out var mosaic))
+        {
+            mosaic = CreateMosaic(context, cell);
+            if (_mosaics.Add(cell, mosaic, out var evicted)) evicted.Dispose();
+        }
+
+        if (!mosaic.Mosaic.Update(all)) return mosaic.Brush;
+        fixed (uint* colors = mosaic.Mosaic.Colors)
+            mosaic.Bitmap.Object.CopyFromMemory(0, (nint)colors, (uint)mosaic.Mosaic.Columns * 4).ThrowOnError();
+        return mosaic.Brush;
+    }
+
+    /// <summary>Nearest-neighbour reads the one pixel at a cell's centre: a smoother filter would mix in its
+    /// neighbours, and so what they hide.</summary>
+    private MosaicBrush CreateMosaic(IComObject<ID2D1DeviceContext> context, double cell)
+    {
+        var (columns, rows) = Mosaic.GridSize(image.Width, image.Height, cell);
+
+        using var rendered = Render(context, columns, rows, own => own.DrawBitmap(image.Bitmap, 1f,
+            D2D1_BITMAP_INTERPOLATION_MODE.D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+            new D2D_RECT_F(0, 0, (float)(image.Width / cell), (float)(image.Height / cell))));
+        using var view = new ComObject<ID2D1Bitmap>(rendered.Object, releaseOnDispose: false);
+        using var pixels = new ImageSurface { Bitmap = view, Width = columns, Height = rows }.Read(context);
+
+        var bitmap = ImageSurface.Upload(pixels, context).Bitmap;
+        var brush = resources.ImageBrush(bitmap);
+        brush.Object.SetInterpolationMode(D2D1_BITMAP_INTERPOLATION_MODE.D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+        brush.Object.SetTransform(D2D_MATRIX_3X2_F.Scale((float)cell, (float)cell));
+        var source = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(pixels.Span).ToArray();
+        return new MosaicBrush(new Mosaic(source, image.Width, image.Height, cell), bitmap, brush);
+    }
+
+    /// <summary>Draws into a new bitmap, on a context of its own: the caller's is mid-frame, with layers
+    /// open on its target.</summary>
+    private static IComObject<ID2D1Bitmap1> Render(
+        IComObject<ID2D1DeviceContext> caller, int width, int height, Action<IComObject<ID2D1DeviceContext>> draw)
+    {
+        using var device = caller.GetDevice()!;
+        using var context = device.CreateDeviceContext();
         var bitmap = context.CreateBitmap<ID2D1Bitmap1>(
-            new D2D_SIZE_U { width = (uint)image.Width, height = (uint)image.Height },
+            new D2D_SIZE_U { width = (uint)width, height = (uint)height },
             new D2D1_BITMAP_PROPERTIES1
             {
                 pixelFormat = new D2D1_PIXEL_FORMAT
@@ -50,8 +103,7 @@ public sealed class PixelEffectSource(ImageSurface image, D2DResources resources
         context.Object.SetTarget(bitmap.Object);
         context.BeginDraw();
         context.Clear(new D3DCOLORVALUE(0, 0, 0, 0));
-        if (annotation.Tool == EditorTool.Pixelate) DrawPixelated(context, annotation.BrushRadius);
-        else DrawBlurred(context, annotation.BrushRadius);
+        draw(context);
         context.EndDraw();
         context.Object.SetTarget(null);
         return bitmap;
@@ -70,35 +122,11 @@ public sealed class PixelEffectSource(ImageSurface image, D2DResources resources
         context.DrawImage(output);
     }
 
-    /// <summary>Pixelate: shrink with nearest-neighbour, then blow it back up the same way.</summary>
-    private void DrawPixelated(IComObject<ID2D1DeviceContext> context, double radius)
-    {
-        using var downscale = context.CreateEffect(Constants.CLSID_D2D1Scale)!;
-        using var upscale = context.CreateEffect(Constants.CLSID_D2D1Scale)!;
-        var cell = (float)Math.Max(4, radius / 2);
-
-        downscale.SetInput(image.Bitmap.AsImage());
-        SetScale(downscale, 1f / cell);
-        upscale.SetInput(downscale);
-        SetScale(upscale, cell);
-        using var output = upscale.GetOutput();
-        context.DrawImage(output);
-
-        static void SetScale(IComObject<ID2D1Effect> effect, float factor)
-        {
-            effect.SetValue((uint)D2D1_SCALE_PROP.D2D1_SCALE_PROP_SCALE, new D2D_VECTOR_2F(factor, factor));
-
-            // The property is typed as its enum, not a raw uint: D2D validates the variant type and
-            // rejects a plain integer with E_INVALIDARG.
-            effect.SetValue(
-                (uint)D2D1_SCALE_PROP.D2D1_SCALE_PROP_INTERPOLATION_MODE,
-                D2D1_SCALE_INTERPOLATION_MODE.D2D1_SCALE_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
-        }
-    }
-
     public void Dispose()
     {
-        foreach (var brush in _brushes.Values) brush.Dispose();
-        _brushes.Clear();
+        foreach (var brush in _blurs.Values) brush.Dispose();
+        foreach (var mosaic in _mosaics.Values) mosaic.Dispose();
+        _blurs.Clear();
+        _mosaics.Clear();
     }
 }

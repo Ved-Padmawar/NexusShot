@@ -15,6 +15,7 @@ public sealed unsafe class D2DResources : IDisposable
     /// and typed text a distinct measurement per keystroke, so these caches are capped rather than
     /// left to grow with the length of the session.</summary>
     private const int MaxBrushes = 128;
+    private const int MaxGradients = 32;
     private const int MaxFormats = 64;
     private const int MaxMeasurements = 512;
 
@@ -61,64 +62,47 @@ public sealed unsafe class D2DResources : IDisposable
     private IComObject<ID2D1SolidColorBrush>? _scratchBrush;
 
     /// <summary>
-    /// A two-stop linear gradient brush, recoloured and re-aimed in place. One brush serves every
-    /// gradient in the frame, so the colour picker's field costs two draws rather than a fill per
-    /// pixel column.
-    ///
-    /// The stop collection is immutable once created, so a colour change rebuilds the brush; the
-    /// endpoints are brush properties and are simply set. Valid only for the draw it is fetched for.
+    /// A two-stop linear gradient brush, re-aimed in place: valid only for the draw it is fetched for. One
+    /// per colour pair, as stops cannot be recoloured and are slow to build.
     /// </summary>
     public IComObject<ID2D1LinearGradientBrush> GradientBrush(Rgba from, Rgba to, Point start, Point end)
     {
-        if (_gradientBrush is null || _gradientStops != (from, to))
+        if (!_gradients.TryGetValue((from, to), out var brush))
         {
-            _gradientBrush?.Dispose();
-
-            using var stops = _target.CreateGradientStopCollection(
-            [
-                new D2D1_GRADIENT_STOP { position = 0, color = ToD3D(from) },
-                new D2D1_GRADIENT_STOP { position = 1, color = ToD3D(to) },
-            ]);
-
-            _gradientBrush = _target.CreateLinearGradientBrush(
-                new D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES(), stops);
-            _gradientStops = (from, to);
+            using var stops = GradientStops(from, to);
+            brush = _target.CreateLinearGradientBrush(new D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES(), stops);
+            if (_gradients.Add((from, to), brush, out var evicted)) evicted.Dispose();
         }
 
-        _gradientBrush.Object.SetStartPoint(AnnotationRenderer.ToPoint(start));
-        _gradientBrush.Object.SetEndPoint(AnnotationRenderer.ToPoint(end));
-        return _gradientBrush;
+        brush.Object.SetStartPoint(AnnotationRenderer.ToPoint(start));
+        brush.Object.SetEndPoint(AnnotationRenderer.ToPoint(end));
+        return brush;
     }
 
-    private IComObject<ID2D1LinearGradientBrush>? _gradientBrush;
-    private (Rgba From, Rgba To)? _gradientStops;
-
-    /// <summary>The radial counterpart of <see cref="GradientBrush"/>: one brush, recoloured and
-    /// re-centred in place, valid only for the draw it is fetched for.</summary>
+    /// <summary>The radial counterpart of <see cref="GradientBrush"/>, re-centred in place.</summary>
     public IComObject<ID2D1RadialGradientBrush> RadialBrush(Rgba from, Rgba to, Point center, double radius)
     {
-        if (_radialBrush is null || _radialStops != (from, to))
+        if (!_radials.TryGetValue((from, to), out var brush))
         {
-            _radialBrush?.Dispose();
-
-            using var stops = _target.CreateGradientStopCollection(
-            [
-                new D2D1_GRADIENT_STOP { position = 0, color = ToD3D(from) },
-                new D2D1_GRADIENT_STOP { position = 1, color = ToD3D(to) },
-            ]);
-
-            _radialBrush = _target.CreateRadialGradientBrush(new D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES(), stops);
-            _radialStops = (from, to);
+            using var stops = GradientStops(from, to);
+            brush = _target.CreateRadialGradientBrush(new D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES(), stops);
+            if (_radials.Add((from, to), brush, out var evicted)) evicted.Dispose();
         }
 
-        _radialBrush.Object.SetCenter(AnnotationRenderer.ToPoint(center));
-        _radialBrush.Object.SetRadiusX((float)radius);
-        _radialBrush.Object.SetRadiusY((float)radius);
-        return _radialBrush;
+        brush.Object.SetCenter(AnnotationRenderer.ToPoint(center));
+        brush.Object.SetRadiusX((float)radius);
+        brush.Object.SetRadiusY((float)radius);
+        return brush;
     }
 
-    private IComObject<ID2D1RadialGradientBrush>? _radialBrush;
-    private (Rgba From, Rgba To)? _radialStops;
+    private IComObject<ID2D1GradientStopCollection> GradientStops(Rgba from, Rgba to) => _target.CreateGradientStopCollection(
+    [
+        new D2D1_GRADIENT_STOP { position = 0, color = ToD3D(from) },
+        new D2D1_GRADIENT_STOP { position = 1, color = ToD3D(to) },
+    ]);
+
+    private readonly LruCache<(Rgba From, Rgba To), IComObject<ID2D1LinearGradientBrush>> _gradients = new(MaxGradients);
+    private readonly LruCache<(Rgba From, Rgba To), IComObject<ID2D1RadialGradientBrush>> _radials = new(MaxGradients);
 
     /// <summary>Round caps and joins: what a paint stroke and every grip is drawn with.</summary>
     public IComObject<ID2D1StrokeStyle> RoundStroke => _roundStroke ??= CreateStroke(new D2D1_STROKE_STYLE_PROPERTIES
@@ -441,12 +425,10 @@ public sealed unsafe class D2DResources : IDisposable
         _measurements.Clear();
         _scratchBrush?.Dispose();
         _scratchBrush = null;
-        _gradientBrush?.Dispose();
-        _gradientBrush = null;
-        _gradientStops = null;
-        _radialBrush?.Dispose();
-        _radialBrush = null;
-        _radialStops = null;
+        foreach (var brush in _gradients.Values) brush.Dispose();
+        foreach (var brush in _radials.Values) brush.Dispose();
+        _gradients.Clear();
+        _radials.Clear();
         foreach (var (stroke, fill) in _icons.Values) { stroke.Dispose(); fill?.Dispose(); }
         _icons.Clear();
         _dotGrid?.Dispose();

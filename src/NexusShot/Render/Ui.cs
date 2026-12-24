@@ -93,7 +93,8 @@ public sealed partial class Ui(D2DResources resources)
     /// while it is set, and stops the moment everything has settled.</summary>
     public bool Animating { get; private set; }
 
-    /// <summary>Milliseconds, sampled once per frame so every animation in it agrees on the time.</summary>
+    /// <summary>Milliseconds, sampled once per frame so every animation in it agrees on the time. Not
+    /// TickCount64, which moves every 15.6 ms: at 120 Hz every other frame would repeat the last.</summary>
     public long Now { get; private set; }
 
     public int Hot { get; private set; }
@@ -130,7 +131,7 @@ public sealed partial class Ui(D2DResources resources)
         ClickedThisFrame = false;
         Animating = false;
         Blinking = false;
-        Now = Environment.TickCount64;
+        Now = (long)System.Diagnostics.Stopwatch.GetElapsedTime(0).TotalMilliseconds;
         _tip = null;
         _clips.Clear();
         _cursors.Clear();

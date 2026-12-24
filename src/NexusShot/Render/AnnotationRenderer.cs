@@ -16,10 +16,16 @@ public sealed class AnnotationRenderer(D2DResources resources) : IDisposable
     /// <see cref="Realized"/> is that geometry already tessellated for <see cref="Scale"/>, which is
     /// most of what drawing one costs.
     /// </summary>
-    private sealed class CachedStroke(long version, bool erased, IComObject<ID2D1PathGeometry> geometry) : IDisposable
+    private sealed class CachedStroke(Annotation source, IComObject<ID2D1PathGeometry> geometry) : IDisposable
     {
-        public long Version { get; } = version;
-        public bool Erased { get; } = erased;
+        public long Version { get; } = source.GeometryVersion;
+        public long OutlineVersion { get; } = source.OutlineVersion;
+
+        /// <summary>How much of <see cref="Annotation.Erasures"/> is already cut out.</summary>
+        public int Masks { get; } = source.Erasures.Count;
+        public int LastMaskPoints { get; } = source.Erasures.Count > 0 ? source.Erasures[^1].Points.Count : 0;
+
+        public bool Erased => Masks > 0;
         public IComObject<ID2D1PathGeometry> Geometry { get; } = geometry;
         public float Scale { get; set; }
         public IComObject<ID2D1GeometryRealization>? Realized { get; set; }
@@ -42,6 +48,7 @@ public sealed class AnnotationRenderer(D2DResources resources) : IDisposable
         IPixelEffectSource? effects,
         Annotation? skip = null)
     {
+        _realizationsLeft = RealizationsPerFrame;
         foreach (var annotation in document.Annotations)
         {
             if (ReferenceEquals(annotation, skip)) continue;
@@ -152,7 +159,7 @@ public sealed class AnnotationRenderer(D2DResources resources) : IDisposable
 
             case EditorTool.Blur:
             case EditorTool.Pixelate:
-                DrawBrushEffect(target, annotation, effects);
+                DrawBrushEffect(target, annotation, document, effects);
                 break;
 
             case EditorTool.Counter:
@@ -201,16 +208,15 @@ public sealed class AnnotationRenderer(D2DResources resources) : IDisposable
     /// work: rebuilding per frame made every hover pay for every erasure.</summary>
     private CachedStroke? StrokeOf(Annotation annotation)
     {
-        if (_strokes.TryGetValue(annotation.Id, out var cached))
-        {
-            if (cached.Version == annotation.GeometryVersion) return cached;
-            cached.Dispose();
-            _strokes.Remove(annotation.Id);
-        }
+        _strokes.TryGetValue(annotation.Id, out var cached);
+        if (cached?.Version == annotation.GeometryVersion) return cached;
 
-        var erased = annotation.Erasures.Count > 0;
-        var geometry = erased ? ErasedStrokeGeometry(annotation) : resources.CreatePath(annotation.Points, closed: false);
-        return geometry is null ? null : _strokes[annotation.Id] = new CachedStroke(annotation.GeometryVersion, erased, geometry);
+        var geometry = annotation.Erasures.Count > 0
+            ? ErasedStrokeGeometry(annotation, cached)
+            : resources.CreatePath(annotation.Points, closed: false);
+        cached?.Dispose();
+        _strokes.Remove(annotation.Id);
+        return geometry is null ? null : _strokes[annotation.Id] = new CachedStroke(annotation, geometry);
     }
 
     /// <summary>
@@ -233,6 +239,8 @@ public sealed class AnnotationRenderer(D2DResources resources) : IDisposable
         if (target.Object is not ID2D1DeviceContext1 context) return null;
         if (stroke.Realized is null)
         {
+            if (_realizationsLeft == 0) return null;
+            _realizationsLeft--;
             var tolerance = FlatteningTolerance / scale;
             ID2D1GeometryRealization realized;
             if (stroke.Erased) context.CreateFilledGeometryRealization(stroke.Geometry.Object, tolerance, out realized).ThrowOnError();
@@ -243,20 +251,37 @@ public sealed class AnnotationRenderer(D2DResources resources) : IDisposable
         return context;
     }
 
+    /// <summary>A zoom or undo leaves every stroke to realize at once, which held one frame for 100 ms
+    /// with forty of them. The rest draw their geometry until their turn.</summary>
+    private const int RealizationsPerFrame = 2;
+    private int _realizationsLeft;
+
     /// <summary>Direct2D's own default, in device pixels.</summary>
     private const float FlatteningTolerance = 0.25f;
 
-    /// <summary>The stroke's footprint with its erasures subtracted, as one geometry: Widen turns
-    /// each centreline into its real round-capped region, and EXCLUDE punches the eraser out. The
-    /// hole is part of the shape, so the GPU fills it in one pass.</summary>
-    private IComObject<ID2D1PathGeometry>? ErasedStrokeGeometry(Annotation annotation)
+    /// <summary>
+    /// The stroke's footprint with its erasures subtracted, as one geometry: Widen turns each centreline
+    /// into its real round-capped region, and EXCLUDE punches the eraser out. The hole is part of the
+    /// shape, so the GPU fills it in one pass.
+    ///
+    /// While the eraser drags, only what it added since <paramref name="previous"/> is cut.
+    /// </summary>
+    private IComObject<ID2D1PathGeometry>? ErasedStrokeGeometry(Annotation annotation, CachedStroke? previous)
     {
-        var stroke = FootprintGeometry(annotation.Points, PaintStrokeGeometry.Diameter(annotation.StrokeThickness));
+        var grown = previous is { Erased: true } && previous.OutlineVersion == annotation.OutlineVersion ? previous : null;
+        var stroke = grown?.Geometry
+            ?? FootprintGeometry(annotation.Points, PaintStrokeGeometry.Diameter(annotation.StrokeThickness));
         if (stroke is null) return null;
 
-        foreach (var mask in annotation.Erasures)
+        var first = grown is null ? 0 : grown.Masks - 1;
+        for (var i = first; i < annotation.Erasures.Count; i++)
         {
-            var eraser = FootprintGeometry(mask.Points, mask.Radius * 2);
+            var mask = annotation.Erasures[i];
+            var done = grown is not null && i == first ? grown.LastMaskPoints : 0;
+            if (done == mask.Points.Count) continue;
+
+            // From the last point already cut, so the new segment joins the old ones.
+            using var eraser = FootprintGeometry(mask.Points[Math.Max(0, done - 1)..], mask.Radius * 2);
             if (eraser is null) continue;
 
             var combined = resources.CreatePathGeometry();
@@ -268,8 +293,8 @@ public sealed class AnnotationRenderer(D2DResources resources) : IDisposable
                     D2D1_COMBINE_MODE.D2D1_COMBINE_MODE_EXCLUDE);
                 sink.Object.Close();
             }
-            eraser.Dispose();
-            stroke.Dispose();
+            // The cached one is still the caller's to release.
+            if (stroke != grown?.Geometry) stroke.Dispose();
             stroke = combined;
         }
         return stroke;
@@ -337,13 +362,13 @@ public sealed class AnnotationRenderer(D2DResources resources) : IDisposable
     }
 
     private void DrawBrushEffect(
-        IComObject<ID2D1RenderTarget> target, Annotation annotation, IPixelEffectSource? effects)
+        IComObject<ID2D1RenderTarget> target, Annotation annotation, EditorDocument document, IPixelEffectSource? effects)
     {
         // No effect source yet: a frosted placeholder until the pixels arrive.
         using var context = target.AsDeviceContext();
         IComObject<ID2D1Brush> brush = effects is null || context is null
             ? resources.Brush(Rgba.White.WithAlpha(70))
-            : effects.Brush(context, annotation);
+            : effects.Brush(context, annotation, document.Annotations);
         DrawStroke(target, annotation, brush, annotation.BrushRadius * 2);
     }
 
@@ -664,6 +689,8 @@ public sealed class AnnotationRenderer(D2DResources resources) : IDisposable
 public interface IPixelEffectSource
 {
     /// <summary>The image with the annotation's effect applied, as a brush to paint its stroke with.
-    /// Owned by the source.</summary>
-    IComObject<ID2D1BitmapBrush> Brush(IComObject<ID2D1DeviceContext> context, Annotation annotation);
+    /// Owned by the source. <paramref name="all"/> is everything drawn: pixelate must not take its colours
+    /// from under another effect.</summary>
+    IComObject<ID2D1BitmapBrush> Brush(
+        IComObject<ID2D1DeviceContext> context, Annotation annotation, IReadOnlyList<Annotation> all);
 }

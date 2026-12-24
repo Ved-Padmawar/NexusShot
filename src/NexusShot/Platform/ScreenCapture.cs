@@ -140,6 +140,7 @@ public static partial class ScreenCapture
 
         var memory = IntPtr.Zero;
         var bitmap = IntPtr.Zero;
+        DecodedImage? image = null;
         try
         {
             memory = CreateCompatibleDC(screen);
@@ -176,9 +177,12 @@ public static partial class ScreenCapture
                 SelectObject(memory, previous);
             }
 
-            var image = DecodedImage.Allocate(bounds.Width, bounds.Height);
+            // The bitmap's own memory is the image's; GDI may still be batching writes to it.
+            GdiFlush();
+            var owned = bitmap;
+            image = DecodedImage.Adopt(bits, bounds.Width, bounds.Height, () => DeleteObject(owned));
+            bitmap = IntPtr.Zero;
             var pixels = image.Span;
-            unsafe { new ReadOnlySpan<byte>((void*)bits, image.ByteLength).CopyTo(pixels); }
 
             // BitBlt leaves alpha as garbage and the desktop is opaque; vectorised, as 4K is millions of pixels.
             var words = MemoryMarshal.Cast<byte, uint>(pixels);
@@ -190,6 +194,11 @@ public static partial class ScreenCapture
 
             RetakeHdrMonitors(image, bounds, includeCursor);
             return image;
+        }
+        catch
+        {
+            image?.Dispose();
+            throw;
         }
         finally
         {
@@ -314,6 +323,9 @@ public static partial class ScreenCapture
     private static partial bool IsIconic(IntPtr window);
     [LibraryImport("user32.dll", EntryPoint = "GetClassNameW")] private static unsafe partial int GetClassNameW(IntPtr window, char* name, int capacity);
 
+    [LibraryImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GdiFlush();
     [LibraryImport("gdi32.dll", SetLastError = true)] private static partial IntPtr CreateCompatibleDC(IntPtr dc);
     [LibraryImport("gdi32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
